@@ -1,0 +1,71 @@
+import {
+  getContextWindow,
+  isKnownModel,
+  normalizeModelName,
+} from "./modelRegistry";
+import { estimateImagesTokens } from "./imageTokenizer";
+import { countTokens } from "./tokenizer";
+import type {
+  ChatMessage,
+  ContextStats,
+  FileAttachment,
+  ImageAttachment,
+  TokenBreakdown,
+  UsageStatus,
+} from "../shared/types";
+
+function getUsageStatus(usagePercent: number): UsageStatus {
+  if (usagePercent >= 90) return "critical";
+  if (usagePercent >= 70) return "warning";
+  return "healthy";
+}
+
+export function buildTokenBreakdown(
+  messages: ChatMessage[],
+  images: ImageAttachment[],
+  files: FileAttachment[],
+): TokenBreakdown {
+  const conversationText = messages
+    .map((message) => `${message.role}: ${message.content}`)
+    .join("\n\n");
+
+  const text = countTokens(conversationText);
+  const imageTokens = estimateImagesTokens(images);
+  const fileTokens = files.reduce((sum, file) => sum + file.estimatedTokens, 0);
+
+  return {
+    text,
+    images: imageTokens,
+    files: fileTokens,
+    total: text + imageTokens + fileTokens,
+  };
+}
+
+export function buildContextStats(
+  messages: ChatMessage[],
+  images: ImageAttachment[],
+  files: FileAttachment[],
+  modelName: string,
+): ContextStats {
+  const normalizedModel = normalizeModelName(modelName) || "Unknown Model";
+  const tokenBreakdown = buildTokenBreakdown(messages, images, files);
+  const tokensUsed = tokenBreakdown.total;
+  const contextWindow = getContextWindow(normalizedModel);
+  const tokensRemaining = Math.max(0, contextWindow - tokensUsed);
+  const usagePercent =
+    contextWindow > 0 ? (tokensUsed / contextWindow) * 100 : 0;
+
+  const displayModel = isKnownModel(normalizedModel)
+    ? normalizedModel
+    : "Unknown Model";
+
+  return {
+    model: displayModel,
+    tokensUsed,
+    contextWindow,
+    tokensRemaining,
+    usagePercent,
+    status: getUsageStatus(usagePercent),
+    tokenBreakdown,
+  };
+}

@@ -1,0 +1,281 @@
+:host {
+  all: initial;
+}
+
+.acm-widget {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  --acm-inset: 24px;
+  z-index: 2147483646;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #e4e4e7;
+  background: rgba(24, 24, 27, 0.92);
+  border: 1px solid rgba(63, 63, 70, 0.8);
+  border-radius: 12px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  user-select: none;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.acm-widget:hover {
+  border-color: rgba(113, 113, 122, 0.9);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.acm-widget:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+
+.acm-collapsed {
+  cursor: pointer;
+}
+
+.acm-collapsed.acm-mode-pill {
+  padding: 10px 14px;
+  min-width: 140px;
+}
+
+.acm-widget.acm-collapsed.acm-mode-circle {
+  right: calc(var(--acm-inset) * 2);
+  bottom: var(--acm-inset);
+}
+
+.acm-collapsed.acm-mode-circle {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.acm-collapsed.acm-mode-circle:hover {
+  border: none;
+  box-shadow: none;
+}
+
+.acm-expanded {
+  padding: 14px 16px;
+  width: 240px;
+  cursor: default;
+}
+
+.acm-collapsed-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.acm-model {
+  font-weight: 600;
+  font-size: 12px;
+  color: #a1a1aa;
+  letter-spacing: 0.02em;
+}
+
+.acm-usage-line {
+  font-weight: 500;
+  font-size: 14px;
+  color: #fafafa;
+}
+
+.acm-percent {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.acm-expanded-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.acm-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: #fafafa;
+}
+
+.acm-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.acm-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.acm-label {
+  color: #71717a;
+  font-size: 12px;
+}
+
+.acm-value {
+  color: #fafafa;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: right;
+}
+
+.acm-progress-track {
+  margin-top: 4px;
+  height: 6px;
+  background: rgba(39, 39, 42, 0.9);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.acm-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.acm-status-healthy {
+  color: #4ade80;
+}
+
+.acm-status-healthy.acm-badge,
+.acm-status-healthy.acm-progress-fill {
+  background: rgba(74, 222, 128, 0.2);
+  color: #4ade80;
+}
+
+.acm-status-healthy.acm-progress-fill {
+  background: #4ade80;
+}
+
+.acm-status-warning {
+  color: #facc15;
+}
+
+.acm-status-warning.acm-badge,
+.acm-status-warning.acm-progress-fill {
+  background: rgba(250, 204, 21, 0.2);
+  color: #facc15;
+}
+
+.acm-status-warning.acm-progress-fill {
+  background: #facc15;
+}
+
+.acm-status-critical {
+  color: #f87171;
+}
+
+.acm-status-critical.acm-badge,
+.acm-status-critical.acm-progress-fill {
+  background: rgba(248, 113, 113, 0.2);
+  color: #f87171;
+}
+
+.acm-status-critical.acm-progress-fill {
+  background: #f87171;
+}
+
+.acm-percent.acm-status-healthy,
+.acm-percent.acm-status-warning,
+.acm-percent.acm-status-critical {
+  background: none;
+}
+
+.acm-circle-content {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.acm-circle-svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.acm-circle-track {
+  stroke: rgba(63, 63, 70, 0.75);
+}
+
+.acm-circle-progress {
+  transition: stroke-dashoffset 0.3s ease;
+}
+
+.acm-circle-progress.acm-status-healthy {
+  stroke: #4ade80;
+}
+
+.acm-circle-progress.acm-status-warning {
+  stroke: #facc15;
+}
+
+.acm-circle-progress.acm-status-critical {
+  stroke: #f87171;
+}
+
+.acm-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.acm-view-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #a1a1aa;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.acm-view-toggle-btn:hover {
+  color: #fafafa;
+  background: rgba(63, 63, 70, 0.6);
+}
+
+.acm-tooltip-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.acm-label-tip {
+  border-bottom: 1px dotted rgba(113, 113, 122, 0.6);
+}
+
+.acm-label-tip:hover {
+  color: #a1a1aa;
+}

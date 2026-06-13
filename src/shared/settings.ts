@@ -1,13 +1,16 @@
 export type CollapsedDisplayMode = "circle" | "pill";
+export type WidgetTheme = "dark" | "light" | "system";
 
 export interface WidgetSettings {
   collapsedDisplayMode: CollapsedDisplayMode;
+  theme: WidgetTheme;
 }
 
 const STORAGE_KEY = "acm_widget_settings";
 
 const DEFAULT_SETTINGS: WidgetSettings = {
   collapsedDisplayMode: "circle",
+  theme: "system",
 };
 
 export async function loadWidgetSettings(): Promise<WidgetSettings> {

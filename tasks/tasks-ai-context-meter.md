@@ -134,6 +134,3 @@ Evolve the ChatGPT MVP into a robust, locally-computed context meter that works 
   - [ ] 10.3 Document supported sites, detection methods, and known limitations
   - [ ] 10.4 Add contributor guide for adding new AI chat provider adapters
   - [ ] 10.5 Document token estimation formulas (text, file heuristics, image tiles)
-
-
-# TODO: Since ChatGPT doesn't have fixed usage limits, we should either find a way to get those limits and estimate the remaining tokens, or drop the "remaining tokens before you hit the limit" text and just leave the context window part.

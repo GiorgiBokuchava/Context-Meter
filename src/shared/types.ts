@@ -1,6 +1,7 @@
 export type MessageRole = "user" | "assistant";
 
 export interface ChatMessage {
+  id?: string;
   role: MessageRole;
   content: string;
 }
@@ -22,7 +23,11 @@ export interface FileAttachment {
   sizeBytes: number;
   sourceMessageId?: string;
   estimatedTokens: number;
-  estimationMethod: "text-size-heuristic" | "unsupported" | "image-skipped";
+  estimationMethod:
+    | "text-size-heuristic"
+    | "unsupported"
+    | "image-skipped"
+    | "provider-token-size";
 }
 
 export interface TokenBreakdown {

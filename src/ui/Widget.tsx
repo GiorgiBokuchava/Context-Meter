@@ -234,6 +234,44 @@ function CircleIcon() {
   );
 }
 
+function SettingsIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
+function BackIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="12 19 5 12 12 5" />
+    </svg>
+  );
+}
+
 function SunIcon() {
   return (
     <svg
@@ -334,12 +372,30 @@ function CircleIndicator({
   );
 }
 
+function getCurrentProvider(): string | null {
+  if (
+    typeof window !== "undefined" &&
+    (window.location.hostname.includes("chatgpt.com") ||
+      window.location.hostname.includes("chat.openai.com"))
+  ) {
+    return "chatgpt";
+  }
+
+  if (typeof window !== "undefined" && window.location.hostname.includes("claude.ai")) {
+    return "claude";
+  }
+
+  return null;
+}
+
 export function Widget({ state }: WidgetProps) {
   const [expanded, setExpanded] = useState(false);
   const [collapsedMode, setCollapsedMode] =
     useState<CollapsedDisplayMode>("circle");
   const [themePreference, setThemePreference] = useState<WidgetTheme>("system");
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
+  const [showSettings, setShowSettings] = useState(false);
+  const [disabledSites, setDisabledSites] = useState<string[]>([]);
   const widgetRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -361,6 +417,7 @@ export function Widget({ state }: WidgetProps) {
     loadWidgetSettings().then((settings) => {
       setCollapsedMode(settings.collapsedDisplayMode);
       setThemePreference(settings.theme);
+      setDisabledSites(settings.disabledSites || []);
     });
   }, []);
 
@@ -393,7 +450,10 @@ export function Widget({ state }: WidgetProps) {
   useEffect(() => {
     if (!expanded) return;
 
-    const close = () => setExpanded(false);
+    const close = () => {
+      setExpanded(false);
+      setShowSettings(false);
+    };
 
     const handleClickOutside = (event: MouseEvent) => {
       const path = event.composedPath();
@@ -447,6 +507,26 @@ export function Widget({ state }: WidgetProps) {
     [collapsedMode, handleModeChange],
   );
 
+  const handleToggleSite = useCallback(
+    async (site: string, enabled: boolean) => {
+      let nextDisabled: string[];
+      if (enabled) {
+        nextDisabled = disabledSites.filter((s) => s !== site);
+      } else {
+        if (disabledSites.includes(site)) return;
+        nextDisabled = [...disabledSites, site];
+      }
+      setDisabledSites(nextDisabled);
+      await saveWidgetSettings({ disabledSites: nextDisabled });
+    },
+    [disabledSites],
+  );
+
+  const currentProvider = getCurrentProvider();
+  if (currentProvider && disabledSites.includes(currentProvider)) {
+    return null;
+  }
+
   const collapsedClass =
     collapsedMode === "circle" ? "acm-mode-circle" : "acm-mode-pill";
   const themeClass = `acm-theme-${resolvedTheme}`;
@@ -486,109 +566,171 @@ export function Widget({ state }: WidgetProps) {
       ) : (
         <div className="acm-expanded-content">
           <div className="acm-header">
-            <span className="acm-title">Context Meter</span>
-            <div className="acm-header-actions">
-              <button
-                type="button"
-                className="acm-view-toggle-btn"
-                onClick={handleThemeToggle}
-                aria-label={
-                  resolvedTheme === "dark"
-                    ? "Switch to light mode"
-                    : "Switch to dark mode"
-                }
-                title={
-                  resolvedTheme === "dark"
-                    ? "Light mode"
-                    : "Dark mode"
-                }
-              >
-                {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
-              </button>
-              <button
-                type="button"
-                className="acm-view-toggle-btn"
-                onClick={handleViewToggle}
-                aria-label={
-                  collapsedMode === "circle"
-                    ? "Switch to compact view"
-                    : "Switch to circle view"
-                }
-                title={
-                  collapsedMode === "circle" ? "Compact view" : "Circle view"
-                }
-              >
-                {collapsedMode === "circle" ? <CompactIcon /> : <CircleIcon />}
-              </button>
-              <Tooltip content={statusTooltip(status)} theme={resolvedTheme}>
-                <span className={`acm-badge acm-status-${status}`}>
-                  {statusLabel(status)}
-                </span>
-              </Tooltip>
+            {showSettings ? (
+              <div className="acm-header-title-container">
+                <button
+                  type="button"
+                  className="acm-view-toggle-btn acm-back-btn"
+                  onClick={() => setShowSettings(false)}
+                  aria-label="Back to main view"
+                  title="Back"
+                >
+                  <BackIcon />
+                </button>
+                <span className="acm-title">Settings</span>
+              </div>
+            ) : (
+              <>
+                <span className="acm-title">Context Meter</span>
+                <div className="acm-header-actions">
+                  <button
+                    type="button"
+                    className="acm-view-toggle-btn"
+                    onClick={() => setShowSettings(true)}
+                    aria-label="Open settings"
+                    title="Settings"
+                  >
+                    <SettingsIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="acm-view-toggle-btn"
+                    onClick={handleThemeToggle}
+                    aria-label={
+                      resolvedTheme === "dark"
+                        ? "Switch to light mode"
+                        : "Switch to dark mode"
+                    }
+                    title={
+                      resolvedTheme === "dark"
+                        ? "Light mode"
+                        : "Dark mode"
+                    }
+                  >
+                    {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+                  </button>
+                  <button
+                    type="button"
+                    className="acm-view-toggle-btn"
+                    onClick={handleViewToggle}
+                    aria-label={
+                      collapsedMode === "circle"
+                        ? "Switch to compact view"
+                        : "Switch to circle view"
+                    }
+                    title={
+                      collapsedMode === "circle" ? "Compact view" : "Circle view"
+                    }
+                  >
+                    {collapsedMode === "circle" ? <CompactIcon /> : <CircleIcon />}
+                  </button>
+                  <Tooltip content={statusTooltip(status)} theme={resolvedTheme}>
+                    <span className={`acm-badge acm-status-${status}`}>
+                      {statusLabel(status)}
+                    </span>
+                  </Tooltip>
+                </div>
+              </>
+            )}
+          </div>
+
+          {showSettings ? (
+            <div className="acm-settings-view">
+              <div className="acm-settings-title-row">Supported Websites</div>
+              <div className="acm-settings-toggle-row">
+                <span className="acm-settings-label">ChatGPT (chatgpt.com)</span>
+                <label className="acm-switch">
+                  <input
+                    type="checkbox"
+                    checked={!disabledSites.includes("chatgpt")}
+                    onChange={(e) => handleToggleSite("chatgpt", e.target.checked)}
+                  />
+                  <span className="acm-slider" />
+                </label>
+              </div>
+              <div className="acm-settings-toggle-row">
+                <span className="acm-settings-label">Claude (claude.ai)</span>
+                <label className="acm-switch">
+                  <input
+                    type="checkbox"
+                    checked={!disabledSites.includes("claude")}
+                    onChange={(e) => handleToggleSite("claude", e.target.checked)}
+                  />
+                  <span className="acm-slider" />
+                </label>
+              </div>
+
+              {disabledSites.includes(currentProvider ?? "") && (
+                <div className="acm-settings-warning-box">
+                  Disabling this site will hide the widget immediately. You can re-enable it from another supported site.
+                </div>
+              )}
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="acm-row">
+                <span className="acm-label">Model</span>
+                <span className="acm-value">{model}</span>
+              </div>
 
-          <div className="acm-row">
-            <span className="acm-label">Model</span>
-            <span className="acm-value">{model}</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Tokens Used" tip={TOOLTIPS.tokensUsed} theme={resolvedTheme} />
+                <span className="acm-value">{formatFull(tokensUsed)}</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Tokens Used" tip={TOOLTIPS.tokensUsed} theme={resolvedTheme} />
-            <span className="acm-value">{formatFull(tokensUsed)}</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Context Left" tip={TOOLTIPS.remaining} theme={resolvedTheme} />
+                <span className="acm-value">{formatFull(tokensRemaining)}</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Context Left" tip={TOOLTIPS.remaining} theme={resolvedTheme} />
-            <span className="acm-value">{formatFull(tokensRemaining)}</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Full Window" tip={TOOLTIPS.contextWindow} theme={resolvedTheme} />
+                <span className="acm-value">{formatFull(contextWindow)}</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Full Window" tip={TOOLTIPS.contextWindow} theme={resolvedTheme} />
-            <span className="acm-value">{formatFull(contextWindow)}</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Usage" tip={TOOLTIPS.usage} theme={resolvedTheme} />
+                <span className="acm-value">{Math.round(usagePercent)}%</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Usage" tip={TOOLTIPS.usage} theme={resolvedTheme} />
-            <span className="acm-value">{Math.round(usagePercent)}%</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Messages" tip={TOOLTIPS.messages} theme={resolvedTheme} />
+                <span className="acm-value">{messageCount}</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Messages" tip={TOOLTIPS.messages} theme={resolvedTheme} />
-            <span className="acm-value">{messageCount}</span>
-          </div>
+              <div className="acm-row">
+                <LabelWithTooltip label="Text" tip={TOOLTIPS.text} theme={resolvedTheme} />
+                <span className="acm-value">{formatFull(tokenBreakdown.text)}</span>
+              </div>
 
-          <div className="acm-row">
-            <LabelWithTooltip label="Text" tip={TOOLTIPS.text} theme={resolvedTheme} />
-            <span className="acm-value">{formatFull(tokenBreakdown.text)}</span>
-          </div>
+              {imageCount > 0 && (
+                <div className="acm-row">
+                  <LabelWithTooltip label="Images" tip={TOOLTIPS.images} theme={resolvedTheme} />
+                  <span className="acm-value">
+                    {imageCount} {imageCount === 1 ? "image" : "images"} /{" "}
+                    {formatFull(tokenBreakdown.images)} est. tokens
+                  </span>
+                </div>
+              )}
 
-          {imageCount > 0 && (
-            <div className="acm-row">
-              <LabelWithTooltip label="Images" tip={TOOLTIPS.images} theme={resolvedTheme} />
-              <span className="acm-value">
-                {imageCount} {imageCount === 1 ? "image" : "images"} /{" "}
-                {formatFull(tokenBreakdown.images)} est. tokens
-              </span>
-            </div>
+              {fileCount > 0 && (
+                <div className="acm-row">
+                  <LabelWithTooltip label="Files" tip={TOOLTIPS.files} theme={resolvedTheme} />
+                  <span className="acm-value">
+                    {fileCount} {fileCount === 1 ? "file" : "files"} /{" "}
+                    {formatFull(tokenBreakdown.files)} est. tokens
+                  </span>
+                </div>
+              )}
+
+              <div className="acm-progress-track">
+                <div
+                  className={`acm-progress-fill acm-status-${status}`}
+                  style={{ width: `${barWidth}%` }}
+                />
+              </div>
+            </>
           )}
-
-          {fileCount > 0 && (
-            <div className="acm-row">
-              <LabelWithTooltip label="Files" tip={TOOLTIPS.files} theme={resolvedTheme} />
-              <span className="acm-value">
-                {fileCount} {fileCount === 1 ? "file" : "files"} /{" "}
-                {formatFull(tokenBreakdown.files)} est. tokens
-              </span>
-            </div>
-          )}
-
-          <div className="acm-progress-track">
-            <div
-              className={`acm-progress-fill acm-status-${status}`}
-              style={{ width: `${barWidth}%` }}
-            />
-          </div>
         </div>
       )}
     </div>

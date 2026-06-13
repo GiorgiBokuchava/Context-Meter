@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createConversationObserver } from "./observer";
+import { loadWidgetSettings } from "../shared/settings";
 import {
   parseConversationPayload,
   type ParsedConversation,
@@ -252,18 +253,33 @@ function initModelMessageListener(): void {
   });
 }
 
-function init(): void {
+function getCurrentProvider(): string | null {
   if (
-    !location.hostname.includes("chatgpt.com") &&
-    !location.hostname.includes("chat.openai.com")
+    location.hostname.includes("chatgpt.com") ||
+    location.hostname.includes("chat.openai.com")
   ) {
+    return "chatgpt";
+  }
+  return null;
+}
+
+function init(): void {
+  const provider = getCurrentProvider();
+  if (!provider) {
     return;
   }
 
-  mountWidget();
-  initModelMessageListener();
-  update();
-  createConversationObserver(update);
+  loadWidgetSettings().then((settings) => {
+    if (settings.disabledSites?.includes(provider)) {
+      console.debug("[ACM] Widget is disabled for this site in settings");
+      return;
+    }
+
+    mountWidget();
+    initModelMessageListener();
+    update();
+    createConversationObserver(update);
+  });
 }
 
 if (document.readyState === "loading") {

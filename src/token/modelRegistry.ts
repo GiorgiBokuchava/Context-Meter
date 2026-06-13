@@ -18,6 +18,27 @@ const FALLBACK_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   o1: 200_000,
   "o1-mini": 128_000,
   "o1-preview": 128_000,
+  "Claude Fable 5": 1_000_000,
+  "Claude Mythos 5": 1_000_000,
+  "Claude Mythos Preview": 1_000_000,
+  "Claude Opus 4.8": 1_000_000,
+  "Claude Opus 4.7": 1_000_000,
+  "Claude Opus 4.6": 1_000_000,
+  "Claude Opus 4.5": 200_000,
+  "Claude Opus 4.1": 200_000,
+  "Claude Opus 4": 200_000,
+  "Claude Sonnet 4.6": 1_000_000,
+  "Claude Sonnet 4.5": 200_000,
+  "Claude Sonnet 4": 200_000,
+  "Claude Haiku 4.5": 200_000,
+  "Claude 3.7 Sonnet": 200_000,
+  "Claude 3.5 Sonnet": 200_000,
+  "Claude 3.5 Haiku": 200_000,
+  "Claude 3 Opus": 200_000,
+  "Claude 3 Sonnet": 200_000,
+  "Claude 3 Haiku": 200_000,
+  "Claude 2.1": 200_000,
+  "Claude 2": 100_000,
 };
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -36,6 +57,10 @@ export function normalizeModelName(raw: string): string {
 export function normalizeModelSlug(slug: string): string {
   const normalizedSlug = slug.toLowerCase().trim();
   if (!normalizedSlug) return "";
+
+  if (normalizedSlug.startsWith("claude-")) {
+    return normalizeClaudeModelSlug(normalizedSlug);
+  }
 
   if (/^o(?:1|3|4)(?:-|$)/.test(normalizedSlug)) {
     return normalizedSlug;
@@ -67,11 +92,66 @@ export function normalizeModelSlug(slug: string): string {
   return suffix ? `GPT-${parts[0]} ${suffix}` : `GPT-${parts[0]}`;
 }
 
+function normalizeClaudeModelSlug(normalizedSlug: string): string {
+  const parts = normalizedSlug.split("-").filter(Boolean);
+  if (parts.length < 2) return normalizeModelName(normalizedSlug);
+
+  if (parts[1] === "mythos" && parts[2] === "preview") {
+    return "Claude Mythos Preview";
+  }
+
+  if (/^\d+$/.test(parts[1])) {
+    const numericVersionParts = [parts[1]];
+    let index = 2;
+    while (
+      index < parts.length &&
+      /^\d+$/.test(parts[index]) &&
+      !isClaudeReleaseDatePart(parts[index])
+    ) {
+      numericVersionParts.push(parts[index]);
+      index += 1;
+    }
+
+    const suffix = parts
+      .slice(index)
+      .filter((part) => !isClaudeReleaseDatePart(part))
+      .map(capitalizeSegment)
+      .join(" ");
+    return suffix
+      ? `Claude ${numericVersionParts.join(".")} ${suffix}`
+      : `Claude ${numericVersionParts.join(".")}`;
+  }
+
+  const family = capitalizeSegment(parts[1]);
+  const versionParts: string[] = [];
+  let index = 2;
+
+  while (
+    index < parts.length &&
+    /^\d+$/.test(parts[index]) &&
+    !isClaudeReleaseDatePart(parts[index])
+  ) {
+    versionParts.push(parts[index]);
+    index += 1;
+  }
+
+  if (versionParts.length > 0) {
+    return `Claude ${family} ${versionParts.join(".")}`;
+  }
+
+  return `Claude ${family}`;
+}
+
+function isClaudeReleaseDatePart(part: string): boolean {
+  return /^\d{8}$/.test(part);
+}
+
 function toModelSlug(identifier: string): string {
   return identifier
     .toLowerCase()
     .trim()
     .replace(/^gpt-(\d+)\.(\d+)/, "gpt-$1-$2")
+    .replace(/(\d+)\.(\d+)/g, "$1-$2")
     .replace(/\s+/g, "-");
 }
 

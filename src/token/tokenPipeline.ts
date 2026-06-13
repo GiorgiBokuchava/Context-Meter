@@ -20,6 +20,26 @@ function getUsageStatus(usagePercent: number): UsageStatus {
   return "healthy";
 }
 
+let lastPipelineFingerprint = "";
+let lastTokenBreakdownCache: TokenBreakdown | null = null;
+
+function getPipelineFingerprint(
+  messages: ChatMessage[],
+  images: ImageAttachment[],
+  files: FileAttachment[],
+): string {
+  return JSON.stringify({
+    m: messages.map((msg) => [
+      msg.id,
+      msg.role,
+      msg.content.length,
+      msg.content.slice(0, 80),
+    ]),
+    i: images.map((img) => img.id),
+    f: files.map((f) => [f.id, f.estimatedTokens]),
+  });
+}
+
 export function buildTokenBreakdown(
   messages: ChatMessage[],
   images: ImageAttachment[],
@@ -48,7 +68,18 @@ export function buildContextStats(
   modelName: string,
 ): ContextStats {
   const normalizedModel = normalizeModelName(modelName) || "Unknown Model";
-  const tokenBreakdown = buildTokenBreakdown(messages, images, files);
+  
+  const fingerprint = getPipelineFingerprint(messages, images, files);
+  let tokenBreakdown: TokenBreakdown;
+
+  if (fingerprint === lastPipelineFingerprint && lastTokenBreakdownCache) {
+    tokenBreakdown = lastTokenBreakdownCache;
+  } else {
+    tokenBreakdown = buildTokenBreakdown(messages, images, files);
+    lastPipelineFingerprint = fingerprint;
+    lastTokenBreakdownCache = tokenBreakdown;
+  }
+
   const tokensUsed = tokenBreakdown.total;
   const contextWindow = getContextWindow(normalizedModel);
   const tokensRemaining = Math.max(0, contextWindow - tokensUsed);

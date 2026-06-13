@@ -13,6 +13,7 @@ import {
   loadWidgetSettings,
   saveWidgetSettings,
   type CollapsedDisplayMode,
+  type WidgetTheme,
 } from "../shared/settings";
 
 interface WidgetProps {
@@ -22,11 +23,12 @@ interface WidgetProps {
 const TOOLTIPS = {
   contextWindow: "How much this model can remember in one chat.",
   tokensUsed: "Estimated tokens used so far.",
-  remaining: "Tokens left before you hit the limit.",
+  remaining: "Estimated space left in this chat's context.",
   usage: "How full the context window is.",
   statusHealthy: "Plenty of room left.",
-  statusWarning: "Getting full — earlier messages may drop soon.",
-  statusCritical: "Nearly full — start a new chat or remove content.",
+  statusWarning: "Getting full. Older details may become less reliable.",
+  statusCritical:
+    "Context is full. Earlier details may be forgotten. Consider starting a new chat.",
   messages: "Messages in this conversation.",
   text: "Tokens from message text.",
   images: "Tokens from attached images.",
@@ -88,12 +90,25 @@ function statusLabel(status: WidgetState["status"]): string {
   }
 }
 
+function getTooltipStyle(theme: "dark" | "light"): CSSProperties {
+  const isLight = theme === "light";
+  return {
+    ...TOOLTIP_STYLE,
+    background: isLight ? "rgba(255, 255, 255, 0.98)" : "rgba(9, 9, 11, 0.96)",
+    border: isLight ? "1px solid rgba(228, 228, 231, 0.9)" : "1px solid rgba(63, 63, 70, 0.9)",
+    color: isLight ? "#27272a" : "#d4d4d8",
+    boxShadow: isLight ? "0 8px 24px rgba(0, 0, 0, 0.08)" : "0 8px 24px rgba(0, 0, 0, 0.45)",
+  };
+}
+
 function Tooltip({
   content,
   children,
+  theme = "dark",
 }: {
   content: ReactNode;
   children: ReactNode;
+  theme?: "dark" | "light";
 }) {
   const [open, setOpen] = useState(false);
   const [positioned, setPositioned] = useState(false);
@@ -173,7 +188,7 @@ function Tooltip({
             ref={popupRef}
             role="tooltip"
             style={{
-              ...TOOLTIP_STYLE,
+              ...getTooltipStyle(theme),
               top: coords.top,
               left: coords.left,
               opacity: positioned ? 1 : 0,
@@ -190,12 +205,14 @@ function Tooltip({
 function LabelWithTooltip({
   label,
   tip,
+  theme = "dark",
 }: {
   label: string;
   tip: string;
+  theme?: "dark" | "light";
 }) {
   return (
-    <Tooltip content={tip}>
+    <Tooltip content={tip} theme={theme}>
       <span className="acm-label acm-label-tip">{label}</span>
     </Tooltip>
   );
@@ -213,6 +230,50 @@ function CircleIcon() {
       aria-hidden="true"
     >
       <circle cx="12" cy="12" r="8" />
+    </svg>
+  );
+}
+
+function SunIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="M4.93 4.93l1.41 1.41" />
+      <path d="M17.66 17.66l1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="M6.34 17.66l-1.41 1.41" />
+      <path d="M19.07 4.93l-1.41 1.41" />
+    </svg>
+  );
+}
+
+function MoonIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
     </svg>
   );
 }
@@ -277,6 +338,8 @@ export function Widget({ state }: WidgetProps) {
   const [expanded, setExpanded] = useState(false);
   const [collapsedMode, setCollapsedMode] =
     useState<CollapsedDisplayMode>("circle");
+  const [themePreference, setThemePreference] = useState<WidgetTheme>("system");
+  const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
   const widgetRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -297,8 +360,35 @@ export function Widget({ state }: WidgetProps) {
   useEffect(() => {
     loadWidgetSettings().then((settings) => {
       setCollapsedMode(settings.collapsedDisplayMode);
+      setThemePreference(settings.theme);
     });
   }, []);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+    const resolveAndSetTheme = (pref: WidgetTheme) => {
+      if (pref === "system") {
+        setResolvedTheme(mediaQuery.matches ? "dark" : "light");
+      } else {
+        setResolvedTheme(pref);
+      }
+    };
+
+    resolveAndSetTheme(themePreference);
+
+    const handleSystemThemeChange = (e: MediaQueryListEvent) => {
+      const nextTheme = e.matches ? "dark" : "light";
+      setResolvedTheme(nextTheme);
+      setThemePreference("system");
+      void saveWidgetSettings({ theme: "system" });
+    };
+
+    mediaQuery.addEventListener("change", handleSystemThemeChange);
+    return () => {
+      mediaQuery.removeEventListener("change", handleSystemThemeChange);
+    };
+  }, [themePreference]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -335,6 +425,17 @@ export function Widget({ state }: WidgetProps) {
     [],
   );
 
+  const handleThemeToggle = useCallback(
+    async (event: React.MouseEvent) => {
+      event.stopPropagation();
+      const nextTheme: "dark" | "light" = resolvedTheme === "dark" ? "light" : "dark";
+      setResolvedTheme(nextTheme);
+      setThemePreference(nextTheme);
+      await saveWidgetSettings({ theme: nextTheme });
+    },
+    [resolvedTheme],
+  );
+
   const handleViewToggle = useCallback(
     (event: React.MouseEvent) => {
       event.stopPropagation();
@@ -348,11 +449,12 @@ export function Widget({ state }: WidgetProps) {
 
   const collapsedClass =
     collapsedMode === "circle" ? "acm-mode-circle" : "acm-mode-pill";
+  const themeClass = `acm-theme-${resolvedTheme}`;
 
   return (
     <div
       ref={widgetRef}
-      className={`acm-widget ${expanded ? "acm-expanded" : `acm-collapsed ${collapsedClass}`}`}
+      className={`acm-widget ${themeClass} ${expanded ? "acm-expanded" : `acm-collapsed ${collapsedClass}`}`}
       onClick={!expanded ? handleCollapsedClick : undefined}
       role="button"
       tabIndex={0}
@@ -389,6 +491,23 @@ export function Widget({ state }: WidgetProps) {
               <button
                 type="button"
                 className="acm-view-toggle-btn"
+                onClick={handleThemeToggle}
+                aria-label={
+                  resolvedTheme === "dark"
+                    ? "Switch to light mode"
+                    : "Switch to dark mode"
+                }
+                title={
+                  resolvedTheme === "dark"
+                    ? "Light mode"
+                    : "Dark mode"
+                }
+              >
+                {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+              </button>
+              <button
+                type="button"
+                className="acm-view-toggle-btn"
                 onClick={handleViewToggle}
                 aria-label={
                   collapsedMode === "circle"
@@ -401,7 +520,7 @@ export function Widget({ state }: WidgetProps) {
               >
                 {collapsedMode === "circle" ? <CompactIcon /> : <CircleIcon />}
               </button>
-              <Tooltip content={statusTooltip(status)}>
+              <Tooltip content={statusTooltip(status)} theme={resolvedTheme}>
                 <span className={`acm-badge acm-status-${status}`}>
                   {statusLabel(status)}
                 </span>
@@ -415,38 +534,38 @@ export function Widget({ state }: WidgetProps) {
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Tokens Used" tip={TOOLTIPS.tokensUsed} />
+            <LabelWithTooltip label="Tokens Used" tip={TOOLTIPS.tokensUsed} theme={resolvedTheme} />
             <span className="acm-value">{formatFull(tokensUsed)}</span>
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Remaining" tip={TOOLTIPS.remaining} />
+            <LabelWithTooltip label="Context Left" tip={TOOLTIPS.remaining} theme={resolvedTheme} />
             <span className="acm-value">{formatFull(tokensRemaining)}</span>
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Context" tip={TOOLTIPS.contextWindow} />
+            <LabelWithTooltip label="Full Window" tip={TOOLTIPS.contextWindow} theme={resolvedTheme} />
             <span className="acm-value">{formatFull(contextWindow)}</span>
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Usage" tip={TOOLTIPS.usage} />
+            <LabelWithTooltip label="Usage" tip={TOOLTIPS.usage} theme={resolvedTheme} />
             <span className="acm-value">{Math.round(usagePercent)}%</span>
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Messages" tip={TOOLTIPS.messages} />
+            <LabelWithTooltip label="Messages" tip={TOOLTIPS.messages} theme={resolvedTheme} />
             <span className="acm-value">{messageCount}</span>
           </div>
 
           <div className="acm-row">
-            <LabelWithTooltip label="Text" tip={TOOLTIPS.text} />
+            <LabelWithTooltip label="Text" tip={TOOLTIPS.text} theme={resolvedTheme} />
             <span className="acm-value">{formatFull(tokenBreakdown.text)}</span>
           </div>
 
           {imageCount > 0 && (
             <div className="acm-row">
-              <LabelWithTooltip label="Images" tip={TOOLTIPS.images} />
+              <LabelWithTooltip label="Images" tip={TOOLTIPS.images} theme={resolvedTheme} />
               <span className="acm-value">
                 {imageCount} {imageCount === 1 ? "image" : "images"} /{" "}
                 {formatFull(tokenBreakdown.images)} est. tokens
@@ -456,7 +575,7 @@ export function Widget({ state }: WidgetProps) {
 
           {fileCount > 0 && (
             <div className="acm-row">
-              <LabelWithTooltip label="Files" tip={TOOLTIPS.files} />
+              <LabelWithTooltip label="Files" tip={TOOLTIPS.files} theme={resolvedTheme} />
               <span className="acm-value">
                 {fileCount} {fileCount === 1 ? "file" : "files"} /{" "}
                 {formatFull(tokenBreakdown.files)} est. tokens

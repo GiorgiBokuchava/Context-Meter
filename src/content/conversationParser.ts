@@ -4,6 +4,7 @@ import type {
   ImageAttachment,
   MessageRole,
 } from "../shared/types";
+import type { ParsedConversation } from "./adapters/types";
 
 interface MappingNode {
   id?: string;
@@ -21,7 +22,10 @@ interface ChatGptMessage {
   create_time?: number;
   update_time?: number;
   channel?: string;
+  end_turn?: boolean;
 }
+
+export type { ChatGptMessage, ChatGptContent, ChatGptMetadata, ChatGptAttachment };
 
 interface ChatGptContent {
   content_type?: string;
@@ -37,6 +41,7 @@ interface ChatGptAttachment {
   width?: number;
   height?: number;
   source?: string;
+  file_token_size?: number;
 }
 
 interface ChatGptMetadata {
@@ -53,13 +58,7 @@ interface ConversationPayload {
   mapping?: Record<string, MappingNode>;
 }
 
-export interface ParsedConversation {
-  conversationId: string;
-  modelSlug?: string;
-  messages: ChatMessage[];
-  images: ImageAttachment[];
-  files: FileAttachment[];
-}
+export type { ParsedConversation } from "./adapters/types";
 
 const SKIP_CONTENT_TYPES = new Set([
   "model_editable_context",
@@ -271,19 +270,6 @@ function resolveActivePath(
   return resolveActivePathHeuristic(mapping);
 }
 
-function findAllAttachments(
-  mapping: Record<string, MappingNode>,
-): ChatGptAttachment[] {
-  const attachments: ChatGptAttachment[] = [];
-
-  for (const node of Object.values(mapping)) {
-    const nodeAttachments = node.message?.metadata?.attachments ?? [];
-    attachments.push(...nodeAttachments);
-  }
-
-  return attachments;
-}
-
 function shouldSkipMessage(message: ChatGptMessage): boolean {
   const role = message.author?.role;
   if (!role || role === "system" || role === "tool") return true;
@@ -465,9 +451,17 @@ function estimateFileTokens(
   name: string,
   mimeType: string,
   sizeBytes: number,
+  fileTokenSize?: number,
 ): Pick<FileAttachment, "estimatedTokens" | "estimationMethod"> {
   if (mimeType.startsWith("image/")) {
     return { estimatedTokens: 0, estimationMethod: "image-skipped" };
+  }
+
+  if (typeof fileTokenSize === "number") {
+    return {
+      estimatedTokens: fileTokenSize,
+      estimationMethod: "provider-token-size",
+    };
   }
 
   if (isTextLikeFile(name, mimeType)) {
@@ -497,7 +491,12 @@ function extractFilesFromMessage(
 
     const sizeBytes = attachment.size ?? 0;
     const name = attachment.name ?? "unknown";
-    const estimate = estimateFileTokens(name, mimeType, sizeBytes);
+    const estimate = estimateFileTokens(
+      name,
+      mimeType,
+      sizeBytes,
+      attachment.file_token_size,
+    );
 
     if (estimate.estimationMethod === "image-skipped") continue;
 
@@ -534,6 +533,33 @@ function extractModelSlug(
   return undefined;
 }
 
+export function buildParsedFromChatGptMessages(
+  chatMessages: Iterable<ChatGptMessage>,
+): Pick<ParsedConversation, "messages" | "images" | "files"> {
+  const messages: ChatMessage[] = [];
+  const images: ImageAttachment[] = [];
+  const files: FileAttachment[] = [];
+  const imageSeen = new Set<string>();
+  const fileSeen = new Set<string>();
+
+  for (const message of chatMessages) {
+    if (shouldSkipMessage(message)) continue;
+
+    const role = message.author?.role as MessageRole;
+    const blocks = normalizeContentBlocks(message.content);
+    const text = extractTextFromContentBlocks(blocks);
+
+    if (text) {
+      messages.push({ id: message.id, role, content: text });
+    }
+
+    extractImagesFromMessage(message, images, imageSeen);
+    extractFilesFromMessage(message, files, fileSeen);
+  }
+
+  return { messages, images, files };
+}
+
 export function parseConversationPayload(
   payload: unknown,
   visibleMessageIds: string[] = [],
@@ -545,40 +571,15 @@ export function parseConversationPayload(
     typeof data.conversation_id === "string" ? data.conversation_id : "";
 
   const activePath = resolveActivePath(data.mapping, visibleMessageIds);
-  const messages: ChatMessage[] = [];
-  const images: ImageAttachment[] = [];
-  const files: FileAttachment[] = [];
-  const imageSeen = new Set<string>();
-  const fileSeen = new Set<string>();
-
-  for (const node of activePath) {
-    const message = node.message;
-    if (!message || shouldSkipMessage(message)) continue;
-
-    const role = message.author?.role as MessageRole;
-    const blocks = normalizeContentBlocks(message.content);
-    const text = extractTextFromContentBlocks(blocks);
-
-    if (text) {
-      messages.push({ role, content: text });
-    }
-
-    extractImagesFromMessage(message, images, imageSeen);
-    extractFilesFromMessage(message, files, fileSeen);
-  }
-
-  // TODO: remove temporary debug logging
-  console.log("All attachments in mapping:", findAllAttachments(data.mapping));
-  console.log("Attachments on active path:", files);
-  console.log("[ACM] parsedConversation.files", files);
-  console.log("[ACM] parsedConversation.images", images);
-  console.log("[ACM] parsedConversation.messages.length", messages.length);
+  const parsed = buildParsedFromChatGptMessages(
+    activePath
+      .map((node) => node.message)
+      .filter((message): message is ChatGptMessage => Boolean(message)),
+  );
 
   return {
     conversationId,
     modelSlug: extractModelSlug(data, activePath),
-    messages,
-    images,
-    files,
+    ...parsed,
   };
 }

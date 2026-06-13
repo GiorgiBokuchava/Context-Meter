@@ -3,29 +3,63 @@
 }
 
 .acm-widget {
+  /* Default: Dark Theme */
+  --acm-bg: rgba(24, 24, 27, 0.92);
+  --acm-border: rgba(63, 63, 70, 0.8);
+  --acm-text-primary: #fafafa;
+  --acm-text-secondary: #e4e4e7;
+  --acm-text-muted: #a1a1aa;
+  --acm-text-muted-hover: #fafafa;
+  --acm-progress-track: rgba(39, 39, 42, 0.9);
+  --acm-circle-track: rgba(63, 63, 70, 0.75);
+  --acm-hover-border: rgba(113, 113, 122, 0.9);
+  --acm-btn-hover-bg: rgba(63, 63, 70, 0.6);
+  --acm-btn-color: #a1a1aa;
+  --acm-btn-hover-color: #fafafa;
+  --acm-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  --acm-hover-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+
   position: fixed;
   bottom: 24px;
   right: 24px;
-  --acm-inset: 24px;
+  --acm-inset: 35px;
   z-index: 2147483646;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
     Arial, sans-serif;
   font-size: 13px;
   line-height: 1.4;
-  color: #e4e4e7;
-  background: rgba(24, 24, 27, 0.92);
-  border: 1px solid rgba(63, 63, 70, 0.8);
+  color: var(--acm-text-secondary);
+  background: var(--acm-bg);
+  border: 1px solid var(--acm-border);
   border-radius: 12px;
   backdrop-filter: blur(12px);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--acm-shadow);
   cursor: pointer;
   user-select: none;
-  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.acm-widget.acm-theme-light {
+  /* Light Theme */
+  --acm-bg: rgba(255, 255, 255, 0.95);
+  --acm-border: rgba(228, 228, 231, 0.9);
+  --acm-text-primary: #09090b;
+  --acm-text-secondary: #27272a;
+  --acm-text-muted: #71717a;
+  --acm-text-muted-hover: #18181b;
+  --acm-progress-track: rgba(228, 228, 231, 0.9);
+  --acm-circle-track: rgba(228, 228, 231, 0.75);
+  --acm-hover-border: rgba(161, 161, 170, 0.9);
+  --acm-btn-hover-bg: rgba(228, 228, 231, 0.8);
+  --acm-btn-color: #71717a;
+  --acm-btn-hover-color: #09090b;
+  --acm-shadow: 0 8px 32px rgba(0, 0, 0, 0.08);
+  --acm-hover-shadow: 0 12px 40px rgba(0, 0, 0, 0.12);
 }
 
 .acm-widget:hover {
-  border-color: rgba(113, 113, 122, 0.9);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  border-color: var(--acm-hover-border);
+  box-shadow: var(--acm-hover-shadow);
 }
 
 .acm-widget:focus-visible {
@@ -43,7 +77,7 @@
 }
 
 .acm-widget.acm-collapsed.acm-mode-circle {
-  right: calc(var(--acm-inset) * 2);
+  right: var(--acm-inset);
   bottom: var(--acm-inset);
 }
 
@@ -82,14 +116,14 @@
 .acm-model {
   font-weight: 600;
   font-size: 12px;
-  color: #a1a1aa;
+  color: var(--acm-text-muted);
   letter-spacing: 0.02em;
 }
 
 .acm-usage-line {
   font-weight: 500;
   font-size: 14px;
-  color: #fafafa;
+  color: var(--acm-text-primary);
 }
 
 .acm-percent {
@@ -113,7 +147,7 @@
 .acm-title {
   font-weight: 600;
   font-size: 13px;
-  color: #fafafa;
+  color: var(--acm-text-primary);
 }
 
 .acm-badge {
@@ -133,12 +167,12 @@
 }
 
 .acm-label {
-  color: #71717a;
+  color: var(--acm-text-muted);
   font-size: 12px;
 }
 
 .acm-value {
-  color: #fafafa;
+  color: var(--acm-text-primary);
   font-size: 12px;
   font-weight: 500;
   text-align: right;
@@ -147,7 +181,7 @@
 .acm-progress-track {
   margin-top: 4px;
   height: 6px;
-  background: rgba(39, 39, 42, 0.9);
+  background: var(--acm-progress-track);
   border-radius: 999px;
   overflow: hidden;
 }
@@ -221,7 +255,7 @@
 }
 
 .acm-circle-track {
-  stroke: rgba(63, 63, 70, 0.75);
+  stroke: var(--acm-circle-track);
 }
 
 .acm-circle-progress {
@@ -256,14 +290,14 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--acm-btn-color);
   cursor: pointer;
   transition: color 0.15s ease, background 0.15s ease;
 }
 
 .acm-view-toggle-btn:hover {
-  color: #fafafa;
-  background: rgba(63, 63, 70, 0.6);
+  color: var(--acm-btn-hover-color);
+  background: var(--acm-btn-hover-bg);
 }
 
 .acm-tooltip-anchor {
@@ -277,5 +311,5 @@
 }
 
 .acm-label-tip:hover {
-  color: #a1a1aa;
+  color: var(--acm-text-muted-hover);
 }

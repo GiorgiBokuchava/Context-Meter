@@ -5,8 +5,26 @@ import {
   parseConversationPayload,
   type ParsedConversation,
 } from "./conversationParser";
+import { parseClaudeConversationPayload } from "./adapters/claude";
+import type { ProviderId } from "./adapters/types";
+import {
+  beginStreamTurn,
+  initializeFromPayload,
+  mergeFullPayload,
+  processStreamChunk,
+  getCurrentActiveLeafId,
+  resetConversationState,
+  toPayload,
+} from "./conversationState";
 import { detectImages } from "./imageDetector";
-import { detectCurrentModel, setNetworkModelSlug } from "./modelDetector";
+import {
+  clearModelCache,
+  clearSelectedModelSlug,
+  detectCurrentModel,
+  setNetworkModelSlug,
+  setConversationModelSlug,
+  setSelectedModelSlug,
+} from "./modelDetector";
 import { scrapeMessages } from "./scraper";
 import { updateLiveLimitsRegistry } from "../token/modelRegistry";
 import { buildContextStats } from "../token/tokenPipeline";
@@ -23,25 +41,106 @@ const HOST_ID = "ai-context-meter-root";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
 const CONVERSATION_PAYLOAD_MESSAGE_TYPE = "CONTEXT_METER_CONVERSATION_PAYLOAD";
+const CLAUDE_ORG_MESSAGE_TYPE = "CONTEXT_METER_CLAUDE_ORG_CHANGED";
+const CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE =
+  "CONTEXT_METER_CONVERSATION_STREAM_CHUNK";
+const CONVERSATION_STREAM_RESET_MESSAGE_TYPE =
+  "CONTEXT_METER_CONVERSATION_STREAM_RESET";
 
 let reactRoot: Root | null = null;
 let lastFingerprint = "";
 let lastState: WidgetState | null = null;
-let lastChatUrl = location.href;
+let lastConversationId = getConversationIdFromUrl();
 let parsedConversation: ParsedConversation | null = null;
-let rawConversationPayload: unknown | null = null;
 let lastVisibleMessageIdsKey = "";
+let refetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let lastConversationFetchAt = 0;
+let latestClaudeOrganizationId: string | null = null;
+
+const CONVERSATION_REFETCH_DEBOUNCE_MS = 800;
+const CONVERSATION_REFETCH_MIN_INTERVAL_MS = 2500;
+
+console.debug("[ACM] content script loaded", location.href);
+
+function hasConversationMapping(payload: unknown): boolean {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "mapping" in payload &&
+    Boolean((payload as { mapping?: unknown }).mapping)
+  );
+}
+
+function hasClaudeConversationMessages(payload: unknown): boolean {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    Array.isArray((payload as { chat_messages?: unknown }).chat_messages)
+  );
+}
+
+function getCurrentProvider(): ProviderId | null {
+  if (
+    location.hostname.includes("chatgpt.com") ||
+    location.hostname.includes("chat.openai.com")
+  ) {
+    return "chatgpt";
+  }
+
+  if (location.hostname.includes("claude.ai")) {
+    return "claude";
+  }
+
+  return null;
+}
+
+function getProviderFromMessage(provider: unknown): ProviderId {
+  if (provider === "claude" || provider === "chatgpt") return provider;
+  return getCurrentProvider() ?? "chatgpt";
+}
+
+function getPayloadConversationId(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const conversationId = (payload as { conversation_id?: unknown })
+    .conversation_id ?? (payload as { uuid?: unknown }).uuid;
+  return typeof conversationId === "string" && conversationId
+    ? conversationId
+    : null;
+}
 
 function getConversationIdFromUrl(): string | null {
-  const match = location.pathname.match(
+  const chatGptMatch = location.pathname.match(
     /\/c\/([a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12})/i,
   );
-  return match?.[1] ?? null;
+  if (chatGptMatch) return chatGptMatch[1];
+
+  const claudeMatch = location.pathname.match(
+    /\/chat\/([a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12})/i,
+  );
+  return claudeMatch?.[1] ?? null;
+}
+
+function getClaudeOrganizationIdFromUrl(): string | null {
+  const organizationPathMatch = location.pathname.match(/\/organizations\/([^/]+)/i);
+  if (organizationPathMatch?.[1]) return decodeURIComponent(organizationPathMatch[1]);
+
+  const params = new URLSearchParams(location.search);
+  const orgFromQuery =
+    params.get("orgId") ??
+    params.get("org_id") ??
+    params.get("organizationId") ??
+    params.get("organization_id");
+
+  return orgFromQuery ? decodeURIComponent(orgFromQuery) : null;
+}
+
+function getClaudeOrganizationId(): string | null {
+  return latestClaudeOrganizationId ?? getClaudeOrganizationIdFromUrl();
 }
 
 function getVisibleMessageIds(): string[] {
   return Array.from(document.querySelectorAll("[data-message-id]"))
-    .map((el) => el.getAttribute("data-message-id"))
+    .map((element) => element.getAttribute("data-message-id"))
     .filter((id): id is string => Boolean(id));
 }
 
@@ -49,32 +148,102 @@ function visibleMessageIdsKey(ids: string[]): string {
   return ids.join("\0");
 }
 
-function clearParsedConversation(): void {
-  parsedConversation = null;
-  rawConversationPayload = null;
-  lastVisibleMessageIdsKey = "";
-  lastFingerprint = "";
+function getParserMessageIds(visibleMessageIds = getVisibleMessageIds()): string[] {
+  const activeLeafId = getCurrentActiveLeafId();
+  if (!activeLeafId || visibleMessageIds.includes(activeLeafId)) {
+    return visibleMessageIds;
+  }
+
+  return [...visibleMessageIds, activeLeafId];
 }
 
-function reparseConversationFromPayload(visibleMessageIds: string[]): void {
-  if (!rawConversationPayload) return;
+function getConversationPayloadSnapshot(
+  visibleMessageIds: string[] = getVisibleMessageIds(),
+): ParsedConversation | null {
+  const payload = toPayload();
+  if (!payload) return null;
 
-  const parsed = parseConversationPayload(
-    rawConversationPayload,
-    visibleMessageIds,
+  const parsed = parseConversationPayload(payload, visibleMessageIds);
+  if (!parsed) return null;
+
+  if (parsed.modelSlug) {
+    setNetworkModelSlug(parsed.modelSlug, "chatgpt");
+  }
+
+  return parsed;
+}
+
+function logConversationSnapshot(
+  label: string,
+  parsed: ParsedConversation,
+  visibleMessageIds: string[],
+  extra: Record<string, unknown> = {},
+): void {
+  const model =
+    parsed.modelSlug ?? detectCurrentModel(getCurrentProvider() ?? "chatgpt");
+  const stats = buildContextStats(parsed.messages, parsed.images, parsed.files, model);
+  const contentLengths = Object.fromEntries(
+    parsed.messages.map((message) => [message.id ?? "", message.content.length]),
   );
-  if (!parsed || !isPayloadForCurrentChat(parsed)) return;
+  const fileSources = parsed.files.map((file) => [
+    file.id,
+    file.sourceMessageId ?? null,
+  ]);
+
+  console.debug("[ACM]", label, {
+    visibleMessageCount: visibleMessageIds.length,
+    messageIds: parsed.messages.map((message) => message.id),
+    contentLengths,
+    fileSources,
+    tokenCount: stats.tokensUsed,
+    ...extra,
+  });
+}
+
+function refreshParsedConversation(
+  visibleMessageIds: string[] = getVisibleMessageIds(),
+  label = "rebuild",
+  extra: Record<string, unknown> = {},
+): ParsedConversation | null {
+  const parsed = getConversationPayloadSnapshot(visibleMessageIds);
+  if (!parsed) return null;
 
   parsedConversation = parsed;
-  if (parsed.modelSlug) {
-    setNetworkModelSlug(parsed.modelSlug);
+  lastVisibleMessageIdsKey = visibleMessageIdsKey(visibleMessageIds);
+  logConversationSnapshot(label, parsed, visibleMessageIds, extra);
+  return parsed;
+}
+
+function clearParsedConversation(
+  provider = getCurrentProvider() ?? "chatgpt",
+  clearModelState = false,
+): void {
+  parsedConversation = null;
+  lastVisibleMessageIdsKey = "";
+  lastFingerprint = "";
+  lastConversationFetchAt = 0;
+  lastState = null;
+  if (clearModelState) {
+    clearModelCache(provider);
+  } else {
+    clearSelectedModelSlug(provider);
+  }
+  resetConversationState();
+  if (refetchDebounceTimer) {
+    clearTimeout(refetchDebounceTimer);
+    refetchDebounceTimer = null;
   }
 }
 
 function checkChatUrlChange(): void {
-  if (location.href !== lastChatUrl) {
-    lastChatUrl = location.href;
-    clearParsedConversation();
+  const currentConversationId = getConversationIdFromUrl();
+  if (currentConversationId !== lastConversationId) {
+    const provider = getCurrentProvider() ?? "chatgpt";
+    lastConversationId = currentConversationId;
+    clearParsedConversation(provider, true);
+    if (provider === "claude" && currentConversationId) {
+      scheduleConversationRefetch(true);
+    }
   }
 }
 
@@ -83,6 +252,130 @@ function isPayloadForCurrentChat(parsed: ParsedConversation): boolean {
   if (!urlConversationId) return true;
   if (!parsed.conversationId) return true;
   return parsed.conversationId === urlConversationId;
+}
+
+function fetchConversationPayload(
+  conversationId: string,
+): Promise<unknown | null> {
+  const provider = getCurrentProvider();
+  if (!provider) return Promise.resolve(null);
+
+  if (provider === "claude") {
+    const orgId = getClaudeOrganizationId();
+    if (!orgId) return Promise.resolve(null);
+
+    const conversationUrl =
+      `${location.origin}/api/organizations/${encodeURIComponent(orgId)}` +
+      `/chat_conversations/${encodeURIComponent(conversationId)}` +
+      "?tree=True&rendering_mode=messages&render_all_tools=true&consistency=strong";
+
+    return fetch(conversationUrl, {
+      credentials: "include",
+    })
+      .then((response) => {
+        if (!response.ok) return null;
+        return response.json() as Promise<unknown>;
+      })
+      .then((data) => (hasClaudeConversationMessages(data) ? data : null))
+      .catch(() => null);
+  }
+
+  return fetch(`${location.origin}/backend-api/conversation/${conversationId}`, {
+    credentials: "include",
+  })
+    .then((response) => {
+      if (!response.ok) return null;
+      return response.json() as Promise<unknown>;
+    })
+    .then((data) => (hasConversationMapping(data) ? data : null))
+    .catch(() => null);
+}
+
+function applyConversationPayload(
+  payload: unknown,
+  provider: ProviderId = getCurrentProvider() ?? "chatgpt",
+  visibleMessageIds = getVisibleMessageIds(),
+): boolean {
+  if (provider === "claude") {
+    if (!hasClaudeConversationMessages(payload)) return false;
+
+    const parsed = parseClaudeConversationPayload(payload);
+    if (!parsed) return false;
+
+    const urlConversationId = getConversationIdFromUrl();
+    if (
+      urlConversationId &&
+      parsed.conversationId &&
+      parsed.conversationId !== urlConversationId
+    ) {
+      return false;
+    }
+
+    if (parsed.modelSlug) {
+      setConversationModelSlug(parsed.modelSlug, "claude");
+    }
+
+    parsedConversation = parsed;
+    if (parsed.conversationId) {
+      lastConversationId = parsed.conversationId;
+    }
+    lastVisibleMessageIdsKey = visibleMessageIdsKey(visibleMessageIds);
+    logConversationSnapshot("claude payload", parsed, visibleMessageIds);
+    return true;
+  }
+
+  if (!hasConversationMapping(payload)) return false;
+
+  const urlConversationId = getConversationIdFromUrl();
+  const payloadConversationId = getPayloadConversationId(payload);
+  if (
+    urlConversationId &&
+    payloadConversationId &&
+    payloadConversationId !== urlConversationId
+  ) {
+    return false;
+  }
+
+  if (!toPayload()) {
+    initializeFromPayload(payload);
+  } else {
+    mergeFullPayload(payload);
+  }
+
+  const rebuilt = refreshParsedConversation(visibleMessageIds, "full payload merge");
+  if (!rebuilt) return false;
+
+  return isPayloadForCurrentChat(rebuilt);
+}
+
+function scheduleConversationRefetch(force = false): void {
+  const provider = getCurrentProvider();
+  if (!provider) return;
+
+  const conversationId = getConversationIdFromUrl();
+  if (!conversationId) return;
+
+  if (provider === "claude" && !getClaudeOrganizationId()) {
+    return;
+  }
+
+  if (refetchDebounceTimer) clearTimeout(refetchDebounceTimer);
+  refetchDebounceTimer = setTimeout(() => {
+    refetchDebounceTimer = null;
+
+    const now = Date.now();
+    if (!force && now - lastConversationFetchAt < CONVERSATION_REFETCH_MIN_INTERVAL_MS) {
+      return;
+    }
+    lastConversationFetchAt = now;
+
+    void fetchConversationPayload(conversationId).then((payload) => {
+      if (!payload) return;
+      if (applyConversationPayload(payload, provider)) {
+        update(true);
+      }
+    });
+  }, CONVERSATION_REFETCH_DEBOUNCE_MS);
 }
 
 function getConversationData(): {
@@ -112,6 +405,7 @@ function buildFingerprint(
 ): string {
   return JSON.stringify({
     messages: messages.map((message) => [
+      message.id,
       message.role,
       message.content.length,
       message.content.slice(0, 80),
@@ -163,11 +457,6 @@ function computeState(): WidgetState {
   const model = detectCurrentModel();
   const stats = buildContextStats(messages, images, files, model);
 
-  if (parsedConversation) {
-    // TODO: remove temporary debug logging
-    console.log("[ACM] tokenBreakdown.files", stats.tokenBreakdown.files);
-  }
-
   return {
     ...stats,
     messageCount: messages.length,
@@ -178,21 +467,43 @@ function computeState(): WidgetState {
 
 function update(force = false): void {
   checkChatUrlChange();
+  const provider = getCurrentProvider();
+  const needsRefetch = provider === "claude" && !parsedConversation;
+  scheduleConversationRefetch(needsRefetch);
 
   const visibleMessageIds = getVisibleMessageIds();
+  const parserMessageIds = getParserMessageIds(visibleMessageIds);
   const visibleIdsKey = visibleMessageIdsKey(visibleMessageIds);
   const visibleIdsChanged = visibleIdsKey !== lastVisibleMessageIdsKey;
 
-  if (visibleIdsChanged) {
-    lastVisibleMessageIdsKey = visibleIdsKey;
-    if (rawConversationPayload) {
-      reparseConversationFromPayload(visibleMessageIds);
+  if (toPayload()) {
+    const rebuilt = refreshParsedConversation(parserMessageIds);
+    if (rebuilt && !isPayloadForCurrentChat(rebuilt)) {
+      parsedConversation = null;
+    }
+    if (visibleIdsChanged) {
       force = true;
     }
+  } else if (provider === "chatgpt" && visibleIdsChanged) {
+    parsedConversation = null;
+    lastVisibleMessageIdsKey = visibleIdsKey;
+    force = true;
   }
 
   const { messages, images, files } = getConversationData();
   const fingerprint = buildFingerprint(messages, images, files);
+
+  if (
+    provider === "claude" &&
+    !parsedConversation &&
+    !toPayload() &&
+    lastState &&
+    messages.length === 0 &&
+    images.length === 0 &&
+    files.length === 0
+  ) {
+    return;
+  }
 
   if (!force && fingerprint === lastFingerprint && lastState) {
     const model = detectCurrentModel();
@@ -222,21 +533,43 @@ function initModelMessageListener(): void {
     }
 
     if (messageType === CONVERSATION_PAYLOAD_MESSAGE_TYPE) {
-      rawConversationPayload = event.data.payload;
-
-      const visibleMessageIds = getVisibleMessageIds();
-      lastVisibleMessageIdsKey = visibleMessageIdsKey(visibleMessageIds);
-
-      const parsed = parseConversationPayload(
-        event.data.payload,
-        visibleMessageIds,
-      );
-      if (!parsed || !isPayloadForCurrentChat(parsed)) return;
-
-      parsedConversation = parsed;
-      if (parsed.modelSlug) {
-        setNetworkModelSlug(parsed.modelSlug);
+      const provider = getProviderFromMessage(event.data.provider);
+      if (applyConversationPayload(event.data.payload, provider)) {
+        update(true);
       }
+      return;
+    }
+
+    if (messageType === CONVERSATION_STREAM_RESET_MESSAGE_TYPE) {
+      beginStreamTurn(getVisibleMessageIds());
+      return;
+    }
+
+    if (messageType === CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE) {
+      if (typeof event.data.chunk !== "string" || !event.data.chunk.trim()) {
+        return;
+      }
+
+      console.debug(
+        "[ACM] received stream chunk",
+        event.data.chunk.slice(0, 120),
+      );
+
+      processStreamChunk(event.data.chunk);
+
+      const rebuilt = refreshParsedConversation(
+        getParserMessageIds(),
+        "stream chunk",
+        {
+          streamComplete: event.data.chunk.includes("message_stream_complete"),
+        },
+      );
+      if (!rebuilt) return;
+
+      if (rebuilt.modelSlug) {
+        setNetworkModelSlug(rebuilt.modelSlug);
+      }
+
       update(true);
       return;
     }
@@ -246,22 +579,56 @@ function initModelMessageListener(): void {
         return;
       }
 
-      setNetworkModelSlug(event.data.modelSlug);
-      update(true);
+      if (event.data.provider === "claude") {
+        if (event.data.source === "conversation") {
+          setConversationModelSlug(event.data.modelSlug, "claude");
+        } else if (
+          event.data.source === "bootstrap" &&
+          !parsedConversation?.modelSlug
+        ) {
+          setConversationModelSlug(event.data.modelSlug, "claude");
+        } else if (event.data.source === "model-selection") {
+          setSelectedModelSlug(event.data.modelSlug, "claude");
+        }
+      } else if (
+        event.data.source === "conversation" ||
+        event.data.source === "bootstrap"
+      ) {
+        setNetworkModelSlug(event.data.modelSlug);
+      } else {
+        setSelectedModelSlug(event.data.modelSlug);
+      }
+      const state = computeState();
+      lastState = state;
+      render(state);
+      return;
+    }
+
+    if (messageType === CLAUDE_ORG_MESSAGE_TYPE) {
+      if (event.data.provider !== "claude") return;
+      if (typeof event.data.orgId !== "string" || !event.data.orgId) return;
+
+      latestClaudeOrganizationId = event.data.orgId;
+      if (!parsedConversation && getConversationIdFromUrl()) {
+        scheduleConversationRefetch(true);
+      }
     }
   });
 }
 
 function init(): void {
-  if (
-    !location.hostname.includes("chatgpt.com") &&
-    !location.hostname.includes("chat.openai.com")
-  ) {
+  if (!getCurrentProvider()) {
     return;
   }
 
   mountWidget();
   initModelMessageListener();
+
+  window.postMessage(
+    { type: "CONTEXT_METER_REQUEST_CACHED_STATE" },
+    window.location.origin,
+  );
+
   update();
   createConversationObserver(update);
 }

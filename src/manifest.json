@@ -16,7 +16,8 @@
     {
       "matches": [
         "https://chatgpt.com/*",
-        "https://chat.openai.com/*"
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
       ],
       "js": ["src/content/pageInterceptor.ts"],
       "run_at": "document_start",
@@ -25,7 +26,8 @@
     {
       "matches": [
         "https://chatgpt.com/*",
-        "https://chat.openai.com/*"
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
       ],
       "js": ["src/content/content.tsx"],
       "run_at": "document_idle"

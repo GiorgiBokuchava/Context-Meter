@@ -50,8 +50,12 @@ function capitalizeSegment(segment: string): string {
   return segment.charAt(0).toUpperCase() + segment.slice(1).toLowerCase();
 }
 
-export function normalizeModelName(raw: string): string {
+function collapseWhitespace(raw: string): string {
   return raw.replace(/\s+/g, " ").trim();
+}
+
+export function normalizeModelName(raw: string): string {
+  return collapseWhitespace(raw);
 }
 
 export function normalizeModelSlug(slug: string): string {
@@ -94,7 +98,7 @@ export function normalizeModelSlug(slug: string): string {
 
 function normalizeClaudeModelSlug(normalizedSlug: string): string {
   const parts = normalizedSlug.split("-").filter(Boolean);
-  if (parts.length < 2) return normalizeModelName(normalizedSlug);
+  if (parts.length < 2) return collapseWhitespace(normalizedSlug);
 
   if (parts[1] === "mythos" && parts[2] === "preview") {
     return "Claude Mythos Preview";
@@ -173,20 +177,34 @@ function lookupLiveLimit(slug: string): number | null {
   return bestMatch?.value ?? null;
 }
 
-function lookupFallbackLimit(modelName: string): number | null {
+function findFallbackRegistryKey(modelName: string): string | null {
   const normalized = normalizeModelName(modelName);
 
   if (FALLBACK_MODEL_CONTEXT_WINDOWS[normalized] !== undefined) {
-    return FALLBACK_MODEL_CONTEXT_WINDOWS[normalized];
+    return normalized;
   }
 
-  for (const [key, window] of Object.entries(FALLBACK_MODEL_CONTEXT_WINDOWS)) {
-    if (normalized.startsWith(key)) {
-      return window;
+  const normalizedLower = normalized.toLowerCase();
+
+  for (const key of Object.keys(FALLBACK_MODEL_CONTEXT_WINDOWS)) {
+    if (key.toLowerCase() === normalizedLower) {
+      return key;
+    }
+  }
+
+  for (const key of Object.keys(FALLBACK_MODEL_CONTEXT_WINDOWS)) {
+    if (normalizedLower.startsWith(key.toLowerCase())) {
+      return key;
     }
   }
 
   return null;
+}
+
+function lookupFallbackLimit(modelName: string): number | null {
+  const key = findFallbackRegistryKey(modelName);
+  if (!key) return null;
+  return FALLBACK_MODEL_CONTEXT_WINDOWS[key];
 }
 
 export function updateLiveLimitsRegistry(limits: Record<string, number>): void {
@@ -222,11 +240,5 @@ export function isKnownModel(modelName: string): boolean {
     return true;
   }
 
-  if (FALLBACK_MODEL_CONTEXT_WINDOWS[normalized]) {
-    return true;
-  }
-
-  return Object.keys(FALLBACK_MODEL_CONTEXT_WINDOWS).some((key) =>
-    normalized.startsWith(key),
-  );
+  return findFallbackRegistryKey(normalized) !== null;
 }

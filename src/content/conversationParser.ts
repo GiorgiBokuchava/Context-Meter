@@ -132,6 +132,26 @@ function isIdealFinalAssistantLeaf(message?: ChatGptMessage): boolean {
   );
 }
 
+export function resolveMappingNode(
+  mapping: Record<string, MappingNode>,
+  ref: string | null | undefined,
+): MappingNode | undefined {
+  if (!ref) return undefined;
+  if (mapping[ref]) return mapping[ref];
+  return findNodeByMessageId(mapping, ref);
+}
+
+export function findMappingKey(
+  mapping: Record<string, MappingNode>,
+  node: MappingNode,
+): string | null {
+  for (const [key, candidate] of Object.entries(mapping)) {
+    if (candidate === node) return key;
+  }
+
+  return node.id ?? node.message?.id ?? null;
+}
+
 function buildPathFromLeaf(
   mapping: Record<string, MappingNode>,
   leaf: MappingNode,
@@ -141,8 +161,7 @@ function buildPathFromLeaf(
 
   while (current) {
     path.push(current);
-    const parentId: string | null | undefined = current.parent;
-    current = parentId ? mapping[parentId] : undefined;
+    current = resolveMappingNode(mapping, current.parent);
   }
 
   return path.reverse();
@@ -175,7 +194,7 @@ function scoreLeaf(node: MappingNode, path: MappingNode[]): number {
   return score;
 }
 
-function findNodeByMessageId(
+export function findNodeByMessageId(
   mapping: Record<string, MappingNode>,
   messageId: string,
 ): MappingNode | undefined {
@@ -340,19 +359,29 @@ function isImageAssetPart(part: unknown): part is Record<string, unknown> {
   );
 }
 
-function imageDedupeKey(image: {
-  id: string;
+function getImageDedupeKeys(candidate: {
+  id?: string;
   src: string;
   width: number;
   height: number;
   sizeBytes?: number;
-  name?: string;
-}): string {
-  return (
-    image.id ||
-    image.src ||
-    `${image.name ?? ""}:${image.width}x${image.height}:${image.sizeBytes ?? 0}`
-  );
+  sourceMessageId?: string;
+}): string[] {
+  const keys = new Set<string>();
+
+  if (candidate.id) keys.add(`id:${candidate.id}`);
+  if (candidate.src && candidate.src !== candidate.id) {
+    keys.add(`src:${candidate.src}`);
+  }
+
+  // Same upload often appears as both a content pointer and metadata attachment.
+  if (candidate.sourceMessageId) {
+    keys.add(
+      `msg:${candidate.sourceMessageId}:${candidate.width}x${candidate.height}:${candidate.sizeBytes ?? 0}`,
+    );
+  }
+
+  return [...keys];
 }
 
 function addImage(
@@ -365,7 +394,19 @@ function addImage(
   if (width <= 0 || height <= 0) return;
 
   const id = candidate.id ?? candidate.src;
-  const image: ImageAttachment = {
+  const dedupeKeys = getImageDedupeKeys({
+    id,
+    src: candidate.src,
+    width,
+    height,
+    sizeBytes: candidate.sizeBytes,
+    sourceMessageId: candidate.sourceMessageId,
+  });
+
+  if (dedupeKeys.some((key) => seen.has(key))) return;
+  for (const key of dedupeKeys) seen.add(key);
+
+  images.push({
     id,
     src: candidate.src,
     width,
@@ -373,19 +414,7 @@ function addImage(
     sizeBytes: candidate.sizeBytes,
     sourceMessageId: candidate.sourceMessageId,
     sourceMessageIndex: candidate.sourceMessageIndex,
-  };
-
-  const key = imageDedupeKey({
-    id: image.id,
-    src: image.src,
-    width: image.width,
-    height: image.height,
-    sizeBytes: image.sizeBytes,
   });
-
-  if (seen.has(key)) return;
-  seen.add(key);
-  images.push(image);
 }
 
 function extractImagesFromMessage(
@@ -435,6 +464,28 @@ function extractImagesFromMessage(
   }
 }
 
+function isVisibleConversationMessage(message: ChatGptMessage): boolean {
+  const role = message.author?.role;
+  if (role !== "user" && role !== "assistant") return false;
+  if (message.metadata?.is_visually_hidden_from_conversation) return false;
+  return true;
+}
+
+export function extractImagesFromAllVisibleMessages(
+  mapping: Record<string, MappingNode>,
+): ImageAttachment[] {
+  const images: ImageAttachment[] = [];
+  const seen = new Set<string>();
+
+  for (const node of Object.values(mapping)) {
+    const message = node.message;
+    if (!message || !isVisibleConversationMessage(message)) continue;
+    extractImagesFromMessage(message, images, seen);
+  }
+
+  return images;
+}
+
 function isTextLikeFile(name: string, mimeType: string): boolean {
   const lowerName = name.toLowerCase();
   if (TEXT_LIKE_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))) {
@@ -474,6 +525,67 @@ function estimateFileTokens(
   return { estimatedTokens: 0, estimationMethod: "unsupported" };
 }
 
+function fileAttachmentDedupeKey(attachment: ChatGptAttachment): string {
+  if (attachment.id) return attachment.id;
+
+  const name = attachment.name ?? "unknown";
+  const size = attachment.size ?? 0;
+  const fileTokenSize = attachment.file_token_size ?? 0;
+  return `${name}:${size}:${fileTokenSize}`;
+}
+
+export function extractFilesFromAllVisibleUserMessages(
+  mapping: Record<string, MappingNode>,
+): FileAttachment[] {
+  const files: FileAttachment[] = [];
+  const seen = new Set<string>();
+
+  for (const node of Object.values(mapping)) {
+    const message = node.message;
+    if (!message) continue;
+    if (message.metadata?.is_visually_hidden_from_conversation) continue;
+    if (message.author?.role !== "user") continue;
+
+    for (const attachment of message.metadata?.attachments ?? []) {
+      const dedupeKey = fileAttachmentDedupeKey(attachment);
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const mimeType = attachment.mime_type ?? "";
+      if (mimeType.startsWith("image/")) continue;
+
+      const sizeBytes = attachment.size ?? 0;
+      const name = attachment.name ?? "unknown";
+      console.log("[ACM FILE]", {
+        name,
+        sizeBytes,
+        mimeType,
+        fileTokenSize: attachment.file_token_size,
+      });
+      const estimate = estimateFileTokens(
+        name,
+        mimeType,
+        sizeBytes,
+        attachment.file_token_size,
+      );
+
+      if (estimate.estimationMethod === "image-skipped") continue;
+
+      files.push({
+        id: attachment.id ?? `${name}:${sizeBytes}`,
+        name,
+        mimeType,
+        sizeBytes,
+        sourceMessageId: message.id,
+        estimatedTokens: estimate.estimatedTokens,
+        estimationMethod: estimate.estimationMethod,
+      });
+    }
+  }
+
+  return files;
+}
+
 function extractFilesFromMessage(
   message: ChatGptMessage,
   files: FileAttachment[],
@@ -491,6 +603,12 @@ function extractFilesFromMessage(
 
     const sizeBytes = attachment.size ?? 0;
     const name = attachment.name ?? "unknown";
+    console.log("[ACM FILE]", {
+      name,
+      sizeBytes,
+      mimeType,
+      fileTokenSize: attachment.file_token_size,
+    });
     const estimate = estimateFileTokens(
       name,
       mimeType,
@@ -577,9 +695,22 @@ export function parseConversationPayload(
       .filter((message): message is ChatGptMessage => Boolean(message)),
   );
 
+  const globalFiles = extractFilesFromAllVisibleUserMessages(data.mapping);
+  const globalImages = extractImagesFromAllVisibleMessages(data.mapping);
+
+  console.log("[ACM PARSED]", {
+    activeMessages: parsed.messages.length,
+    activePathFiles: parsed.files.length,
+    globalFiles: globalFiles.length,
+    activePathImages: parsed.images.length,
+    globalImages: globalImages.length,
+  });
+
   return {
     conversationId,
     modelSlug: extractModelSlug(data, activePath),
-    ...parsed,
+    messages: parsed.messages,
+    images: globalImages,
+    files: globalFiles,
   };
 }

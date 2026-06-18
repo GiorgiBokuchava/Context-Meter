@@ -6,6 +6,15 @@ import {
   parseConversationPayload,
   type ParsedConversation,
 } from "./conversationParser";
+import {
+  beginStreamTurn,
+  hasConversationMapping,
+  initializeFromPayload,
+  mergeFullPayload,
+  processStreamChunk,
+  resetConversationState,
+  toPayload,
+} from "./conversationState";
 import { detectImages } from "./imageDetector";
 import { detectCurrentModel, setNetworkModelSlug } from "./modelDetector";
 import { scrapeMessages } from "./scraper";
@@ -19,19 +28,29 @@ import type {
 } from "../shared/types";
 import { Widget } from "../ui/Widget";
 import widgetStyles from "../ui/Widget.css?inline";
+import settingsPanelStyles from "../ui/SettingsPanel.css?inline";
 
 const HOST_ID = "ai-context-meter-root";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
 const CONVERSATION_PAYLOAD_MESSAGE_TYPE = "CONTEXT_METER_CONVERSATION_PAYLOAD";
+const STREAM_START_MESSAGE_TYPE = "CONTEXT_METER_STREAM_START";
+const STREAM_CHUNK_MESSAGE_TYPE = "CONTEXT_METER_STREAM_CHUNK";
+const STREAM_END_MESSAGE_TYPE = "CONTEXT_METER_STREAM_END";
 
 let reactRoot: Root | null = null;
 let lastFingerprint = "";
 let lastState: WidgetState | null = null;
 let lastChatUrl = location.href;
 let parsedConversation: ParsedConversation | null = null;
-let rawConversationPayload: unknown | null = null;
 let lastVisibleMessageIdsKey = "";
+let hydrationPromise: Promise<boolean> | null = null;
+
+type PayloadSource =
+  | "get-conversation"
+  | "conversation-init"
+  | "mutation"
+  | "unknown";
 
 function getConversationIdFromUrl(): string | null {
   const match = location.pathname.match(
@@ -52,24 +71,132 @@ function visibleMessageIdsKey(ids: string[]): string {
 
 function clearParsedConversation(): void {
   parsedConversation = null;
-  rawConversationPayload = null;
+  resetConversationState();
   lastVisibleMessageIdsKey = "";
   lastFingerprint = "";
 }
 
-function reparseConversationFromPayload(visibleMessageIds: string[]): void {
-  if (!rawConversationPayload) return;
+function syncParsedConversationFromState(fromPartial = false): boolean {
+  const payload = toPayload();
+  if (!payload) return false;
 
-  const parsed = parseConversationPayload(
-    rawConversationPayload,
-    visibleMessageIds,
-  );
-  if (!parsed || !isPayloadForCurrentChat(parsed)) return;
+  const visibleMessageIds = getVisibleMessageIds();
+  const parsed = parseConversationPayload(payload, visibleMessageIds);
+  if (!parsed || !isPayloadForCurrentChat(parsed)) return false;
+
+  const previousFiles = parsedConversation?.files ?? [];
+  if (fromPartial && previousFiles.length > parsed.files.length) {
+    parsed.files = previousFiles;
+  }
+
+  const previousImages = parsedConversation?.images ?? [];
+  if (fromPartial && previousImages.length > parsed.images.length) {
+    parsed.images = previousImages;
+  }
 
   parsedConversation = parsed;
   if (parsed.modelSlug) {
     setNetworkModelSlug(parsed.modelSlug);
   }
+  return true;
+}
+
+function getPayloadConversationId(payload: unknown): string | null {
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    typeof (payload as { conversation_id?: unknown }).conversation_id === "string"
+  ) {
+    return (payload as { conversation_id: string }).conversation_id;
+  }
+  return null;
+}
+
+function getPayloadMappingNodeCount(payload: unknown): number {
+  if (typeof payload !== "object" || payload === null) return 0;
+  const mapping = (payload as { mapping?: unknown }).mapping;
+  if (!mapping || typeof mapping !== "object") return 0;
+  return Object.keys(mapping).length;
+}
+
+function isFullConversationSnapshot(
+  payload: unknown,
+  source: PayloadSource = "unknown",
+): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+
+  const record = payload as Record<string, unknown>;
+  if (!record.mapping || typeof record.mapping !== "object") return false;
+
+  if (source === "get-conversation") return true;
+
+  if ("current_node" in record && record.current_node != null) return true;
+
+  const nodeCount = Object.keys(record.mapping as object).length;
+  if (nodeCount >= 3) return true;
+
+  if (source === "conversation-init" && nodeCount >= 2) return true;
+
+  return false;
+}
+
+function applyConversationPayload(
+  payload: unknown,
+  source: PayloadSource = "unknown",
+): void {
+  const urlConversationId = getConversationIdFromUrl();
+  const incomingConversationId = getPayloadConversationId(payload);
+
+  if (
+    urlConversationId &&
+    incomingConversationId &&
+    incomingConversationId !== urlConversationId
+  ) {
+    return;
+  }
+
+  const isFull = isFullConversationSnapshot(payload, source);
+  const hasExisting = hasConversationMapping();
+
+  if (hasExisting) {
+    mergeFullPayload(payload);
+  } else if (isFull) {
+    initializeFromPayload(payload);
+  } else {
+    console.debug("[ACM] ignoring partial payload before full hydration", {
+      source,
+      nodeCount: getPayloadMappingNodeCount(payload),
+    });
+    return;
+  }
+
+  syncParsedConversationFromState(false);
+}
+
+async function hydrateCurrentConversation(): Promise<boolean> {
+  const id = getConversationIdFromUrl();
+  if (!id) return false;
+
+  if (hydrationPromise) return hydrationPromise;
+
+  hydrationPromise = (async () => {
+    try {
+      const res = await fetch(`/backend-api/conversation/${id}`);
+      if (!res.ok) return false;
+
+      const payload = await res.json();
+      initializeFromPayload(payload);
+      syncParsedConversationFromState(false);
+      update(true);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      hydrationPromise = null;
+    }
+  })();
+
+  return hydrationPromise;
 }
 
 function checkChatUrlChange(): void {
@@ -138,7 +265,7 @@ function mountWidget(): HTMLElement {
     const shadow = host.attachShadow({ mode: "open" });
 
     const style = document.createElement("style");
-    style.textContent = widgetStyles;
+    style.textContent = widgetStyles + settingsPanelStyles;
     shadow.appendChild(style);
 
     const container = document.createElement("div");
@@ -164,11 +291,6 @@ function computeState(): WidgetState {
   const model = detectCurrentModel();
   const stats = buildContextStats(messages, images, files, model);
 
-  if (parsedConversation) {
-    // TODO: remove temporary debug logging
-    console.log("[ACM] tokenBreakdown.files", stats.tokenBreakdown.files);
-  }
-
   return {
     ...stats,
     messageCount: messages.length,
@@ -186,8 +308,8 @@ function update(force = false): void {
 
   if (visibleIdsChanged) {
     lastVisibleMessageIdsKey = visibleIdsKey;
-    if (rawConversationPayload) {
-      reparseConversationFromPayload(visibleMessageIds);
+    if (toPayload()) {
+      syncParsedConversationFromState(true);
       force = true;
     }
   }
@@ -223,22 +345,30 @@ function initModelMessageListener(): void {
     }
 
     if (messageType === CONVERSATION_PAYLOAD_MESSAGE_TYPE) {
-      rawConversationPayload = event.data.payload;
-
-      const visibleMessageIds = getVisibleMessageIds();
-      lastVisibleMessageIdsKey = visibleMessageIdsKey(visibleMessageIds);
-
-      const parsed = parseConversationPayload(
-        event.data.payload,
-        visibleMessageIds,
-      );
-      if (!parsed || !isPayloadForCurrentChat(parsed)) return;
-
-      parsedConversation = parsed;
-      if (parsed.modelSlug) {
-        setNetworkModelSlug(parsed.modelSlug);
-      }
+      const source = event.data.source as PayloadSource | undefined;
+      applyConversationPayload(event.data.payload, source ?? "unknown");
       update(true);
+      return;
+    }
+
+    if (messageType === STREAM_START_MESSAGE_TYPE) {
+      beginStreamTurn(getVisibleMessageIds());
+      return;
+    }
+
+    if (messageType === STREAM_CHUNK_MESSAGE_TYPE) {
+      if (typeof event.data.chunk !== "string" || !event.data.chunk.trim()) {
+        return;
+      }
+
+      processStreamChunk(event.data.chunk);
+      syncParsedConversationFromState(true);
+      update(true);
+      return;
+    }
+
+    if (messageType === STREAM_END_MESSAGE_TYPE) {
+      void hydrateCurrentConversation();
       return;
     }
 

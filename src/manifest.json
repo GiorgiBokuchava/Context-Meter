@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "AI Context Meter",
+  "version": "0.1.0",
+  "description": "Estimate token usage and remaining context for AI chat conversations",
+  "permissions": ["storage"],
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_title": "AI Context Meter Settings"
+  },
+  "options_ui": {
+    "page": "src/popup/index.html",
+    "open_in_tab": false
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": ["src/content/pageInterceptor.ts"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": ["src/content/content.tsx"],
+      "run_at": "document_idle"
+    }
+  ]
+}

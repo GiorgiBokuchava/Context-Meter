@@ -2,14 +2,33 @@ const MODEL_ENDPOINT = "/backend-api/settings/user_last_used_model_config";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
 const CONVERSATION_PAYLOAD_MESSAGE_TYPE = "CONTEXT_METER_CONVERSATION_PAYLOAD";
-const STREAM_START_MESSAGE_TYPE = "CONTEXT_METER_STREAM_START";
-const STREAM_CHUNK_MESSAGE_TYPE = "CONTEXT_METER_STREAM_CHUNK";
-const STREAM_END_MESSAGE_TYPE = "CONTEXT_METER_STREAM_END";
+const CLAUDE_ORG_MESSAGE_TYPE = "CONTEXT_METER_CLAUDE_ORG_CHANGED";
+const CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE =
+  "CONTEXT_METER_CONVERSATION_STREAM_CHUNK";
+const CONVERSATION_STREAM_RESET_MESSAGE_TYPE =
+  "CONTEXT_METER_CONVERSATION_STREAM_RESET";
+const STREAM_CONVERSATION_ENDPOINT = "/backend-api/f/conversation";
 const PATCH_FLAG = "__contextMeterFetchPatched";
+
+type ProviderId = "chatgpt" | "claude";
+
+console.debug("[ACM] page interceptor loaded", location.href);
 
 interface ModelsApiEntry {
   slug?: string;
   max_tokens?: number;
+}
+
+interface ClaudeModelEntry {
+  id?: string;
+  model?: string;
+  slug?: string;
+  name?: string;
+  max_tokens?: number;
+  max_input_tokens?: number;
+  context_window?: number;
+  context_window_tokens?: number;
+  max_context_tokens?: number;
 }
 
 declare global {
@@ -21,40 +40,38 @@ declare global {
 if (!window[PATCH_FLAG]) {
   window[PATCH_FLAG] = true;
 
-  const conversationPathRegex =
-    /\/backend-api\/conversation\/[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}$/i;
+  let cachedOrgId: string | null = null;
+  let cachedLiveLimits: Record<string, number> | null = null;
+  let cachedBootstrapModel: { modelSlug: string; provider: ProviderId; source: string } | null = null;
+  let cachedConversationPayload: { payload: unknown; provider: ProviderId } | null = null;
 
-  const conversationMutationPathRegex =
-    /\/backend-api\/(?:f\/)?conversation(?:\/|$)/i;
-
-  function isConversationRoute(requestUrl: string): boolean {
+  function isConversationApiUrl(requestUrl: string): boolean {
     try {
       const pathname = new URL(requestUrl, window.location.origin).pathname;
-      return conversationPathRegex.test(pathname);
+      if (pathname === "/backend-api/conversation") return true;
+      if (!pathname.startsWith("/backend-api/conversation/")) return false;
+      if (pathname.endsWith("/stream")) return false;
+      return true;
     } catch {
       return false;
     }
   }
 
-  function getRequestMethod(
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ): string {
-    if (init?.method) return init.method.toUpperCase();
-    if (input instanceof Request) return input.method.toUpperCase();
-    return "GET";
-  }
-
-  function isConversationMutationRequest(
-    requestUrl: string,
-    method: string,
-  ): boolean {
-    if (method === "GET" || method === "HEAD") return false;
-
+  function isClaudeBootstrapUrl(requestUrl: string): boolean {
     try {
       const pathname = new URL(requestUrl, window.location.origin).pathname;
-      if (conversationPathRegex.test(pathname)) return false;
-      return conversationMutationPathRegex.test(pathname);
+      return /^\/edge-api\/bootstrap\/[^/]+\/app_start$/.test(pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function isClaudeConversationApiUrl(requestUrl: string): boolean {
+    try {
+      const pathname = new URL(requestUrl, window.location.origin).pathname;
+      return /^\/api\/organizations\/[^/]+\/chat_conversations\/[^/]+$/.test(
+        pathname,
+      );
     } catch {
       return false;
     }
@@ -76,32 +93,218 @@ if (!window[PATCH_FLAG]) {
     return null;
   }
 
-  function notifyModelChange(modelSlug: string): void {
+  function notifyModelChange(
+    modelSlug: string,
+    provider: ProviderId = "chatgpt",
+    source = "model-selection",
+  ): void {
+    if (source === "bootstrap") {
+      cachedBootstrapModel = { modelSlug, provider, source };
+    }
     window.postMessage(
-      { type: MODEL_MESSAGE_TYPE, modelSlug },
+      { type: MODEL_MESSAGE_TYPE, provider, modelSlug, source },
       window.location.origin,
     );
   }
 
   function notifyConversationPayload(
     payload: unknown,
-    source: "get-conversation" | "conversation-init" | "mutation",
+    provider: ProviderId = "chatgpt",
   ): void {
+    cachedConversationPayload = { payload, provider };
     window.postMessage(
-      { type: CONVERSATION_PAYLOAD_MESSAGE_TYPE, payload, source },
+      { type: CONVERSATION_PAYLOAD_MESSAGE_TYPE, provider, payload },
       window.location.origin,
     );
   }
 
-  async function consumeConversationStream(response: Response): Promise<void> {
-    if (!response.body) return;
+  function notifyClaudeOrganizationId(orgId: string): void {
+    if (!orgId) return;
+    cachedOrgId = orgId;
 
     window.postMessage(
-      { type: STREAM_START_MESSAGE_TYPE },
+      {
+        type: CLAUDE_ORG_MESSAGE_TYPE,
+        provider: "claude",
+        orgId,
+      },
+      window.location.origin,
+    );
+  }
+
+  function extractClaudeOrganizationIdFromUrl(requestUrl: string): string | null {
+    try {
+      const pathname = new URL(requestUrl, window.location.origin).pathname;
+      const bootstrapMatch = pathname.match(/^\/edge-api\/bootstrap\/([^/]+)\/app_start$/);
+      if (bootstrapMatch?.[1]) {
+        return decodeURIComponent(bootstrapMatch[1]);
+      }
+
+      const conversationMatch = pathname.match(
+        /^\/api\/organizations\/([^/]+)\/chat_conversations\/[^/]+$/,
+      );
+      if (conversationMatch?.[1]) {
+        return decodeURIComponent(conversationMatch[1]);
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+
+    return null;
+  }
+
+  function notifyConversationPayloadIfPresent(payload: unknown): void {
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !("mapping" in payload) ||
+      !(payload as { mapping?: unknown }).mapping
+    ) {
+      return;
+    }
+
+    notifyConversationPayload(payload, "chatgpt");
+    const modelSlug = (payload as { default_model_slug?: string })
+      .default_model_slug;
+    if (modelSlug) notifyModelChange(modelSlug, "chatgpt", "conversation");
+  }
+
+  function getClaudeModelLimit(model: ClaudeModelEntry): number | null {
+    const limit =
+      model.max_tokens ??
+      model.max_input_tokens ??
+      model.context_window ??
+      model.context_window_tokens ??
+      model.max_context_tokens;
+    return typeof limit === "number" ? limit : null;
+  }
+
+  function getClaudeModelSlug(model: ClaudeModelEntry): string | null {
+    return model.model ?? model.slug ?? model.id ?? model.name ?? null;
+  }
+
+  function extractClaudeLiveLimits(payload: unknown): Record<string, number> {
+    const models = (payload as {
+      claude_ai_available_models?: { models?: ClaudeModelEntry[] };
+    })?.claude_ai_available_models?.models;
+
+    const liveLimits: Record<string, number> = {};
+    if (!Array.isArray(models)) return liveLimits;
+
+    for (const model of models) {
+      const slug = getClaudeModelSlug(model);
+      const limit = getClaudeModelLimit(model);
+      if (slug && limit !== null) {
+        liveLimits[slug] = limit;
+      }
+    }
+
+    return liveLimits;
+  }
+
+  function findClaudeModelString(value: unknown): string | null {
+    if (typeof value === "string" && value.toLowerCase().includes("claude")) {
+      return value;
+    }
+
+    if (!value || typeof value !== "object") return null;
+
+    const record = value as Record<string, unknown>;
+    for (const key of [
+      "model",
+      "model_id",
+      "modelId",
+      "selected_model",
+      "selected_model_id",
+      "selectedModel",
+      "selectedModelId",
+      "current_model",
+      "current_model_id",
+    ]) {
+      const found = findClaudeModelString(record[key]);
+      if (found) return found;
+    }
+
+    return null;
+  }
+
+  function extractClaudeCurrentModel(payload: unknown): string | null {
+    const selectorState = (payload as { model_selector_state?: unknown })
+      ?.model_selector_state;
+    if (!Array.isArray(selectorState)) return null;
+
+    const chatState = selectorState.find(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        (item as { id?: unknown }).id === "chat",
+    );
+
+    return findClaudeModelString(chatState);
+  }
+
+  function notifyClaudeBootstrap(payload: unknown): void {
+    const liveLimits = extractClaudeLiveLimits(payload);
+    if (Object.keys(liveLimits).length > 0) {
+      cachedLiveLimits = liveLimits;
+      window.postMessage(
+        { type: LIMITS_MESSAGE_TYPE, liveLimits },
+        window.location.origin,
+      );
+    }
+
+    const modelSlug = extractClaudeCurrentModel(payload);
+    if (modelSlug) notifyModelChange(modelSlug, "claude", "bootstrap");
+  }
+
+  function notifyClaudeConversationPayloadIfPresent(payload: unknown): void {
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !Array.isArray((payload as { chat_messages?: unknown }).chat_messages)
+    ) {
+      return;
+    }
+
+    notifyConversationPayload(payload, "claude");
+    const modelSlug = (payload as { model?: unknown }).model;
+    if (typeof modelSlug === "string" && modelSlug) {
+      notifyModelChange(modelSlug, "claude", "conversation");
+    }
+  }
+
+  function extractCompleteSseBlocks(buffer: string): {
+    blocks: string[];
+    remainder: string;
+  } {
+    const blocks: string[] = [];
+    const pattern = /\r?\n\r?\n/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = pattern.exec(buffer)) !== null) {
+      const block = buffer.slice(lastIndex, match.index);
+      if (block.trim()) blocks.push(block);
+      lastIndex = match.index + match[0].length;
+    }
+
+    return {
+      blocks,
+      remainder: buffer.slice(lastIndex),
+    };
+  }
+
+  async function pumpConversationStream(response: Response): Promise<void> {
+    const reader = response.clone().body?.getReader();
+    if (!reader) return;
+
+    console.debug("[ACM] intercepted /backend-api/f/conversation");
+
+    window.postMessage(
+      { type: CONVERSATION_STREAM_RESET_MESSAGE_TYPE },
       window.location.origin,
     );
 
-    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
 
@@ -112,43 +315,56 @@ if (!window[PATCH_FLAG]) {
 
         buffer += decoder.decode(value, { stream: true });
 
-        let boundary = buffer.indexOf("\n\n");
-        while (boundary !== -1) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          if (block.trim()) {
-            window.postMessage(
-              { type: STREAM_CHUNK_MESSAGE_TYPE, chunk: block },
-              window.location.origin,
-            );
-          }
-          boundary = buffer.indexOf("\n\n");
+        const { blocks, remainder } = extractCompleteSseBlocks(buffer);
+        buffer = remainder;
+
+        for (const block of blocks) {
+          console.debug("[ACM] posting stream chunk", block.slice(0, 120));
+          window.postMessage(
+            {
+              type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,
+              chunk: block,
+            },
+            window.location.origin,
+          );
         }
       }
 
-      if (buffer.trim()) {
+      buffer += decoder.decode();
+
+      const { blocks, remainder } = extractCompleteSseBlocks(buffer);
+      const tail = remainder.trim() ? remainder : "";
+
+      for (const block of blocks) {
+        console.debug("[ACM] posting stream chunk", block.slice(0, 120));
         window.postMessage(
-          { type: STREAM_CHUNK_MESSAGE_TYPE, chunk: buffer },
+          {
+            type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,
+            chunk: block,
+          },
+          window.location.origin,
+        );
+      }
+
+      if (tail) {
+        console.debug("[ACM] posting stream chunk tail", tail.slice(0, 120));
+        window.postMessage(
+          {
+            type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,
+            chunk: tail,
+          },
           window.location.origin,
         );
       }
     } catch {
-      // Ignore stream read errors.
-    } finally {
-      window.postMessage(
-        { type: STREAM_END_MESSAGE_TYPE },
-        window.location.origin,
-      );
+      // Ignore stream read failures.
     }
   }
 
   const originalFetch = window.fetch.bind(window);
 
-  window.fetch = function (
-    ...args: Parameters<typeof fetch>
-  ): ReturnType<typeof fetch> {
+  window.fetch = function (...args: Parameters<typeof fetch>) {
     const input = args[0];
-    const init = args[1];
     const requestUrl =
       typeof input === "string"
         ? input
@@ -157,9 +373,21 @@ if (!window[PATCH_FLAG]) {
           : input && typeof input === "object" && "url" in input
             ? String(input.url)
             : "";
-    const method = getRequestMethod(input, init);
+
+    let method = "GET";
+    if (input instanceof Request) {
+      method = input.method || "GET";
+    } else if (args[1] && typeof args[1] === "object" && "method" in args[1]) {
+      method = String(args[1].method) || "GET";
+    }
+    method = method.toUpperCase();
 
     return originalFetch(...args).then((response) => {
+      const claudeOrgId = extractClaudeOrganizationIdFromUrl(requestUrl);
+      if (claudeOrgId) {
+        notifyClaudeOrganizationId(claudeOrgId);
+      }
+
       if (!response.ok) return response;
 
       if (requestUrl.includes("/backend-api/models")) {
@@ -174,6 +402,7 @@ if (!window[PATCH_FLAG]) {
                   liveLimits[model.slug] = model.max_tokens;
                 }
               });
+              cachedLiveLimits = liveLimits;
               window.postMessage(
                 { type: LIMITS_MESSAGE_TYPE, liveLimits },
                 window.location.origin,
@@ -185,48 +414,86 @@ if (!window[PATCH_FLAG]) {
 
       if (requestUrl.includes(MODEL_ENDPOINT)) {
         const modelSlug = parseModelSlugFromUrl(requestUrl);
-        if (modelSlug) notifyModelChange(modelSlug);
+        if (modelSlug) notifyModelChange(modelSlug, "chatgpt", "model-selection");
       }
 
-      const isInitRoute = requestUrl.includes("/backend-api/conversation/init");
-
-      if (isInitRoute || isConversationRoute(requestUrl)) {
+      if (method === "GET" && isConversationApiUrl(requestUrl)) {
         response
           .clone()
           .json()
-          .then((data: { default_model_slug?: string }) => {
-            notifyConversationPayload(
-              data,
-              isInitRoute ? "conversation-init" : "get-conversation",
-            );
-            if (data?.default_model_slug) {
-              notifyModelChange(data.default_model_slug);
-            }
-          })
+          .then((data: unknown) => notifyConversationPayloadIfPresent(data))
           .catch(() => {});
       }
 
-      if (isConversationMutationRequest(requestUrl, method)) {
-        const contentType = response.headers.get("content-type") ?? "";
+      if (isClaudeBootstrapUrl(requestUrl)) {
+        response
+          .clone()
+          .json()
+          .then((data: unknown) => notifyClaudeBootstrap(data))
+          .catch(() => {});
+      }
 
-        if (contentType.includes("text/event-stream")) {
-          void consumeConversationStream(response.clone());
-        } else if (contentType.includes("application/json")) {
-          response
-            .clone()
-            .json()
-            .then((data) => {
-              if (data && typeof data === "object" && "mapping" in data) {
-                notifyConversationPayload(data, "mutation");
-              }
-            })
-            .catch(() => {});
-        }
+      if (method === "GET" && isClaudeConversationApiUrl(requestUrl)) {
+        response
+          .clone()
+          .json()
+          .then((data: unknown) =>
+            notifyClaudeConversationPayloadIfPresent(data),
+          )
+          .catch(() => {});
+      }
+
+      if (requestUrl.includes(STREAM_CONVERSATION_ENDPOINT)) {
+        void pumpConversationStream(response);
       }
 
       return response;
     });
   };
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+
+    if (event.data?.type === "CONTEXT_METER_REQUEST_CACHED_STATE") {
+      if (cachedOrgId) {
+        window.postMessage(
+          {
+            type: CLAUDE_ORG_MESSAGE_TYPE,
+            provider: "claude",
+            orgId: cachedOrgId,
+          },
+          window.location.origin,
+        );
+      }
+      if (cachedLiveLimits) {
+        window.postMessage(
+          { type: LIMITS_MESSAGE_TYPE, liveLimits: cachedLiveLimits },
+          window.location.origin,
+        );
+      }
+      if (cachedBootstrapModel) {
+        window.postMessage(
+          {
+            type: MODEL_MESSAGE_TYPE,
+            provider: cachedBootstrapModel.provider,
+            modelSlug: cachedBootstrapModel.modelSlug,
+            source: cachedBootstrapModel.source,
+          },
+          window.location.origin,
+        );
+      }
+      if (cachedConversationPayload) {
+        window.postMessage(
+          {
+            type: CONVERSATION_PAYLOAD_MESSAGE_TYPE,
+            provider: cachedConversationPayload.provider,
+            payload: cachedConversationPayload.payload,
+          },
+          window.location.origin,
+        );
+      }
+    }
+  });
 }
 
 export {};

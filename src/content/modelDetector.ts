@@ -8,7 +8,14 @@ const MODEL_SELECTORS = [
 ];
 
 const MODEL_TEXT_PATTERN =
-  /GPT[-\s][\d.]+(?:\s+[\w]+)?|GPT-4o(?:\s+mini)?|o[134](?:-mini|-preview)?/i;
+  /GPT[-\s][\d.]+(?:\s+[\w]+)?|GPT-4o(?:\s+mini)?|o[134](?:-mini|-preview)?|(?:Gemini\s+)?[\d.]+\s+(?:Pro|Flash|Ultra)(?:\s+[\w]+)?|Gemini(?:\s+[\d.]+)?(?:\s+[\w]+)?/i;
+
+const GEMINI_MODEL_SELECTORS = [
+  'button[data-test-id="bard-mode-menu-button"]',
+  'button[aria-label*="Gemini"]',
+  ".model-picker-button",
+  "mat-select",
+];
 
 export type ModelDetectionSource = "network" | "dom" | "cache" | "fallback";
 
@@ -22,11 +29,26 @@ let lastKnownModel: string | null = null;
 
 function parseModelFromText(text: string): string | null {
   const match = text.match(MODEL_TEXT_PATTERN);
-  return match ? match[0].replace(/\s+/g, " ").trim() : null;
+  if (!match) return null;
+
+  const normalized = match[0].replace(/\s+/g, " ").trim();
+  if (/^[\d.]+\s+(?:Pro|Flash|Ultra)/i.test(normalized)) {
+    return `Gemini ${normalized}`;
+  }
+
+  return normalized;
 }
 
 function detectModelFromDom(): string | null {
   for (const selector of MODEL_SELECTORS) {
+    const el = document.querySelector(selector);
+    if (!el?.textContent?.trim()) continue;
+
+    const parsed = parseModelFromText(el.textContent);
+    if (parsed) return parsed;
+  }
+
+  for (const selector of GEMINI_MODEL_SELECTORS) {
     const el = document.querySelector(selector);
     if (!el?.textContent?.trim()) continue;
 

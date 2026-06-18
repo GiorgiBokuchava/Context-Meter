@@ -15,6 +15,7 @@ import {
   type CollapsedDisplayMode,
   type WidgetTheme,
 } from "../shared/settings";
+import { SettingsPanel } from "./SettingsPanel";
 
 interface WidgetProps {
   state: WidgetState;
@@ -635,37 +636,11 @@ export function Widget({ state }: WidgetProps) {
           </div>
 
           {showSettings ? (
-            <div className="acm-settings-view">
-              <div className="acm-settings-title-row">Supported Websites</div>
-              <div className="acm-settings-toggle-row">
-                <span className="acm-settings-label">ChatGPT (chatgpt.com)</span>
-                <label className="acm-switch">
-                  <input
-                    type="checkbox"
-                    checked={!disabledSites.includes("chatgpt")}
-                    onChange={(e) => handleToggleSite("chatgpt", e.target.checked)}
-                  />
-                  <span className="acm-slider" />
-                </label>
-              </div>
-              <div className="acm-settings-toggle-row">
-                <span className="acm-settings-label">Claude (claude.ai)</span>
-                <label className="acm-switch">
-                  <input
-                    type="checkbox"
-                    checked={!disabledSites.includes("claude")}
-                    onChange={(e) => handleToggleSite("claude", e.target.checked)}
-                  />
-                  <span className="acm-slider" />
-                </label>
-              </div>
-
-              {disabledSites.includes(currentProvider ?? "") && (
-                <div className="acm-settings-warning-box">
-                  Disabling this site will hide the widget immediately. You can re-enable it from another supported site.
-                </div>
-              )}
-            </div>
+            <SettingsPanel
+              disabledSites={disabledSites}
+              onToggleSite={handleToggleSite}
+              showCurrentSiteWarning={disabledSites.includes(currentProvider ?? "")}
+            />
           ) : (
             <>
               <div className="acm-row">

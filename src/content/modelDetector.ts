@@ -79,6 +79,11 @@ const strategies: ModelDetectionStrategy[] = [
 ];
 
 export function setNetworkModelSlug(slug: string): void {
+  console.log(
+    "[ACM NETWORK MODEL SET]",
+    slug,
+  );
+
   networkModelSlug = slug.trim();
   const normalized = normalizeModelSlug(networkModelSlug);
   if (normalized) {
@@ -95,6 +100,11 @@ export function detectCurrentModel(): string {
   for (const strategy of strategies) {
     const model = strategy.detect();
     if (model) {
+      console.log(
+        "[ACM MODEL DETECTED]",
+        strategy.source,
+        model,
+      );
       return rememberModel(model);
     }
   }

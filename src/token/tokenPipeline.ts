@@ -45,6 +45,8 @@ export function buildTokenBreakdown(
   images: ImageAttachment[],
   files: FileAttachment[],
 ): TokenBreakdown {
+  console.log("[ACM FILE TOKENS]", files);
+
   const conversationText = messages
     .map((message) => `${message.role}: ${message.content}`)
     .join("\n\n");

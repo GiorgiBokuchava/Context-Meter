@@ -1,5 +1,8 @@
 import {
+  findMappingKey,
+  findNodeByMessageId,
   parseConversationPayload,
+  resolveMappingNode,
   type ChatGptMessage,
   type ChatGptAttachment,
 } from "./conversationParser";
@@ -55,6 +58,28 @@ function asLocalPayload(payload: unknown): LocalConversationPayload | null {
   return payload as LocalConversationPayload;
 }
 
+function mergeAttachmentLists(
+  existing: ChatGptAttachment[] | undefined,
+  incoming: ChatGptAttachment[] | undefined,
+): ChatGptAttachment[] | undefined {
+  if (!incoming?.length) return existing;
+  if (!existing?.length) return incoming;
+
+  const merged = [...existing];
+  const seen = new Set(
+    existing.map((attachment) => attachment.id ?? `${attachment.name}:${attachment.size}`),
+  );
+
+  for (const attachment of incoming) {
+    const key = attachment.id ?? `${attachment.name}:${attachment.size}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(attachment);
+  }
+
+  return merged;
+}
+
 function mergeChatGptMessage(
   existing: ChatGptMessage | undefined,
   incoming: ChatGptMessage,
@@ -66,8 +91,10 @@ function mergeChatGptMessage(
     metadata: {
       ...existing?.metadata,
       ...incoming.metadata,
-      attachments:
-        incoming.metadata?.attachments ?? existing?.metadata?.attachments,
+      attachments: mergeAttachmentLists(
+        existing?.metadata?.attachments,
+        incoming.metadata?.attachments,
+      ),
     },
   };
 
@@ -83,11 +110,22 @@ function mergeMetadata(
   value: Record<string, unknown>,
   op: string,
 ): ChatGptMessage["metadata"] {
+  const incomingAttachments = (value as { attachments?: unknown }).attachments;
+
   if (op === "replace") {
-    return {
+    const replaced: NonNullable<ChatGptMessage["metadata"]> = {
       ...existing,
       ...(value as NonNullable<ChatGptMessage["metadata"]>),
     };
+
+    if (Array.isArray(incomingAttachments)) {
+      replaced.attachments = mergeAttachmentLists(
+        existing?.attachments,
+        incomingAttachments as ChatGptAttachment[],
+      );
+    }
+
+    return replaced;
   }
 
   const merged: NonNullable<ChatGptMessage["metadata"]> = {
@@ -95,12 +133,11 @@ function mergeMetadata(
     ...(value as NonNullable<ChatGptMessage["metadata"]>),
   };
 
-  const attachments = (value as { attachments?: unknown }).attachments;
-  if (Array.isArray(attachments)) {
-    merged.attachments = [
-      ...(existing?.attachments ?? []),
-      ...(attachments as ChatGptAttachment[]),
-    ];
+  if (Array.isArray(incomingAttachments)) {
+    merged.attachments = mergeAttachmentLists(
+      existing?.attachments,
+      incomingAttachments as ChatGptAttachment[],
+    );
   }
 
   return merged;
@@ -149,14 +186,33 @@ function rebuildChildrenIndexes(): void {
     const parentId = node.parent;
     if (!parentId) continue;
 
-    const parentNode = state.mapping[parentId];
+    const parentNode = resolveMappingNode(state.mapping, parentId);
     if (!parentNode) continue;
+
+    const parentKey = findMappingKey(state.mapping, parentNode) ?? parentId;
 
     if (!parentNode.children) parentNode.children = [];
     if (!parentNode.children.includes(childId)) {
       parentNode.children.push(childId);
     }
+
+    node.parent = parentKey;
   }
+}
+
+function resolveNodeRef(ref: string | null | undefined): string | null {
+  if (!ref) return null;
+
+  if (state.mapping[ref]) return ref;
+
+  const node = resolveMappingNode(state.mapping, ref);
+  if (!node) return ref;
+
+  return findMappingKey(state.mapping, node) ?? ref;
+}
+
+function getMessageByRef(ref: string | null | undefined): ChatGptMessage | undefined {
+  return resolveMappingNode(state.mapping, ref)?.message;
 }
 
 function mergeMapping(payload: LocalConversationPayload): void {
@@ -202,7 +258,10 @@ function resolveLastVisibleLeafId(visibleMessageIds: string[]): string | null {
   const parsed = parseConversationPayload(payload, visibleMessageIds);
   if (!parsed?.messages.length) return null;
 
-  return parsed.messages[parsed.messages.length - 1].id ?? null;
+  const lastMessageId = parsed.messages[parsed.messages.length - 1].id;
+  if (!lastMessageId) return null;
+
+  return resolveNodeRef(lastMessageId);
 }
 
 function getTargetMessageId(): string | null {
@@ -211,6 +270,18 @@ function getTargetMessageId(): string | null {
     state.currentActiveLeafId ??
     state.latestUserMessageId
   );
+}
+
+function getMetadataPatchTargetId(value: Record<string, unknown>): string | null {
+  if (Array.isArray((value as { attachments?: unknown }).attachments)) {
+    return (
+      state.latestUserMessageId ??
+      state.currentActiveLeafId ??
+      state.latestAssistantMessageId
+    );
+  }
+
+  return getTargetMessageId();
 }
 
 function ensureTextParts(message: ChatGptMessage): string[] {
@@ -251,22 +322,33 @@ function registerMessage(
   const id = message.id;
   if (!id) return null;
 
-  state.mapping[id] = mergeNode(state.mapping[id], {
-    id,
-    message,
-    parent: parentId ?? state.mapping[id]?.parent ?? null,
-  }, id);
-  state.currentActiveLeafId = id;
+  const existingNode = findNodeByMessageId(state.mapping, id);
+  const mappingKey =
+    (existingNode && findMappingKey(state.mapping, existingNode)) || id;
+  const resolvedParent = resolveNodeRef(
+    parentId ?? state.mapping[mappingKey]?.parent ?? state.currentActiveLeafId,
+  );
+
+  state.mapping[mappingKey] = mergeNode(
+    state.mapping[mappingKey],
+    {
+      id,
+      message,
+      parent: resolvedParent,
+    },
+    mappingKey,
+  );
+  state.currentActiveLeafId = mappingKey;
 
   const role = message.author?.role;
   if (role === "user") {
-    state.latestUserMessageId = id;
+    state.latestUserMessageId = mappingKey;
   }
   if (role === "assistant") {
-    state.latestAssistantMessageId = id;
+    state.latestAssistantMessageId = mappingKey;
   }
 
-  return id;
+  return mappingKey;
 }
 
 function extractParentId(...sources: unknown[]): string | null {
@@ -303,7 +385,7 @@ function appendToMessageText(text: string): void {
   const targetId = getTargetMessageId();
   if (!targetId) return;
 
-  const message = state.mapping[targetId]?.message;
+  const message = getMessageByRef(targetId);
   if (!message) return;
 
   const parts = ensureTextParts(message);
@@ -315,10 +397,13 @@ function applyPatchOperation(
   op: string,
   value: unknown,
 ): void {
-  const targetId = getTargetMessageId();
+  const targetId =
+    path === "/message/metadata" && isRecord(value)
+      ? getMetadataPatchTargetId(value)
+      : getTargetMessageId();
   if (!targetId) return;
 
-  const message = state.mapping[targetId]?.message;
+  const message = getMessageByRef(targetId);
   if (!message) return;
 
   if (path === "/message/status" && op === "replace" && typeof value === "string") {
@@ -465,6 +550,10 @@ function processStreamChunkBlocks(chunk: string): void {
   }
 }
 
+export function hasConversationMapping(): boolean {
+  return Object.keys(state.mapping).length > 0;
+}
+
 export function resetConversationState(): void {
   state = createEmptyState();
 }
@@ -484,7 +573,7 @@ export function mergeFullPayload(payload: unknown): void {
 export function beginStreamTurn(visibleMessageIds: string[]): void {
   const resolvedLeaf =
     resolveLastVisibleLeafId(visibleMessageIds) ??
-    visibleMessageIds[visibleMessageIds.length - 1] ??
+    resolveNodeRef(visibleMessageIds[visibleMessageIds.length - 1]) ??
     null;
   if (resolvedLeaf) {
     state.currentActiveLeafId = resolvedLeaf;

@@ -4,7 +4,7 @@ import type {
   ImageAttachment,
 } from "../../shared/types";
 
-export type ProviderId = "chatgpt" | "claude";
+export type ProviderId = "chatgpt" | "claude" | "gemini";
 
 export interface ParsedConversation {
   conversationId: string;

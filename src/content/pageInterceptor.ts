@@ -2,6 +2,9 @@ const MODEL_ENDPOINT = "/backend-api/settings/user_last_used_model_config";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
 const CONVERSATION_PAYLOAD_MESSAGE_TYPE = "CONTEXT_METER_CONVERSATION_PAYLOAD";
+const STREAM_START_MESSAGE_TYPE = "CONTEXT_METER_STREAM_START";
+const STREAM_CHUNK_MESSAGE_TYPE = "CONTEXT_METER_STREAM_CHUNK";
+const STREAM_END_MESSAGE_TYPE = "CONTEXT_METER_STREAM_END";
 const PATCH_FLAG = "__contextMeterFetchPatched";
 
 interface ModelsApiEntry {
@@ -21,10 +24,37 @@ if (!window[PATCH_FLAG]) {
   const conversationPathRegex =
     /\/backend-api\/conversation\/[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}$/i;
 
+  const conversationMutationPathRegex =
+    /\/backend-api\/(?:f\/)?conversation(?:\/|$)/i;
+
   function isConversationRoute(requestUrl: string): boolean {
     try {
       const pathname = new URL(requestUrl, window.location.origin).pathname;
       return conversationPathRegex.test(pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function getRequestMethod(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): string {
+    if (init?.method) return init.method.toUpperCase();
+    if (input instanceof Request) return input.method.toUpperCase();
+    return "GET";
+  }
+
+  function isConversationMutationRequest(
+    requestUrl: string,
+    method: string,
+  ): boolean {
+    if (method === "GET" || method === "HEAD") return false;
+
+    try {
+      const pathname = new URL(requestUrl, window.location.origin).pathname;
+      if (conversationPathRegex.test(pathname)) return false;
+      return conversationMutationPathRegex.test(pathname);
     } catch {
       return false;
     }
@@ -53,17 +83,72 @@ if (!window[PATCH_FLAG]) {
     );
   }
 
-  function notifyConversationPayload(payload: unknown): void {
+  function notifyConversationPayload(
+    payload: unknown,
+    source: "get-conversation" | "conversation-init" | "mutation",
+  ): void {
     window.postMessage(
-      { type: CONVERSATION_PAYLOAD_MESSAGE_TYPE, payload },
+      { type: CONVERSATION_PAYLOAD_MESSAGE_TYPE, payload, source },
       window.location.origin,
     );
   }
 
+  async function consumeConversationStream(response: Response): Promise<void> {
+    if (!response.body) return;
+
+    window.postMessage(
+      { type: STREAM_START_MESSAGE_TYPE },
+      window.location.origin,
+    );
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (block.trim()) {
+            window.postMessage(
+              { type: STREAM_CHUNK_MESSAGE_TYPE, chunk: block },
+              window.location.origin,
+            );
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+
+      if (buffer.trim()) {
+        window.postMessage(
+          { type: STREAM_CHUNK_MESSAGE_TYPE, chunk: buffer },
+          window.location.origin,
+        );
+      }
+    } catch {
+      // Ignore stream read errors.
+    } finally {
+      window.postMessage(
+        { type: STREAM_END_MESSAGE_TYPE },
+        window.location.origin,
+      );
+    }
+  }
+
   const originalFetch = window.fetch.bind(window);
 
-  window.fetch = function (...args: Parameters<typeof fetch>) {
+  window.fetch = function (
+    ...args: Parameters<typeof fetch>
+  ): ReturnType<typeof fetch> {
     const input = args[0];
+    const init = args[1];
     const requestUrl =
       typeof input === "string"
         ? input
@@ -72,6 +157,7 @@ if (!window[PATCH_FLAG]) {
           : input && typeof input === "object" && "url" in input
             ? String(input.url)
             : "";
+    const method = getRequestMethod(input, init);
 
     return originalFetch(...args).then((response) => {
       if (!response.ok) return response;
@@ -109,12 +195,33 @@ if (!window[PATCH_FLAG]) {
           .clone()
           .json()
           .then((data: { default_model_slug?: string }) => {
-            notifyConversationPayload(data);
+            notifyConversationPayload(
+              data,
+              isInitRoute ? "conversation-init" : "get-conversation",
+            );
             if (data?.default_model_slug) {
               notifyModelChange(data.default_model_slug);
             }
           })
           .catch(() => {});
+      }
+
+      if (isConversationMutationRequest(requestUrl, method)) {
+        const contentType = response.headers.get("content-type") ?? "";
+
+        if (contentType.includes("text/event-stream")) {
+          void consumeConversationStream(response.clone());
+        } else if (contentType.includes("application/json")) {
+          response
+            .clone()
+            .json()
+            .then((data) => {
+              if (data && typeof data === "object" && "mapping" in data) {
+                notifyConversationPayload(data, "mutation");
+              }
+            })
+            .catch(() => {});
+        }
       }
 
       return response;

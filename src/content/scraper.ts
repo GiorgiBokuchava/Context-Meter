@@ -79,6 +79,40 @@ function scrapeByConversationTurns(): ChatMessage[] {
   return messages;
 }
 
+function scrapeGeminiTurns(): ChatMessage[] {
+  const pairs: Array<{ el: Element; role: MessageRole }> = [
+    ...Array.from(document.querySelectorAll("user-query")).map((el) => ({
+      el,
+      role: "user" as MessageRole,
+    })),
+    ...Array.from(
+      document.querySelectorAll("model-response, .model-response-text"),
+    ).map((el) => ({
+      el,
+      role: "assistant" as MessageRole,
+    })),
+  ];
+
+  if (pairs.length === 0) return [];
+
+  pairs.sort((a, b) => {
+    const position = a.el.compareDocumentPosition(b.el);
+    if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+
+  const messages: ChatMessage[] = [];
+  for (const pair of pairs) {
+    const content = extractText(pair.el);
+    if (content) {
+      messages.push({ role: pair.role, content });
+    }
+  }
+
+  return messages;
+}
+
 function scrapeFromMain(): ChatMessage[] {
   const main = document.querySelector("main");
   if (!main) return [];
@@ -102,6 +136,7 @@ function scrapeFromMain(): ChatMessage[] {
 export function scrapeMessages(): ChatMessage[] {
   const strategies = [
     scrapeByAuthorRole,
+    scrapeGeminiTurns,
     scrapeByConversationTurns,
     scrapeFromMain,
   ];

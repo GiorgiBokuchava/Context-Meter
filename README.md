@@ -8,26 +8,22 @@ Never lose track of how much context you have left. AI Context Meter injects a c
 [![Version](https://img.shields.io/badge/version-0.1.0-green.svg)](https://github.com/GiorgiBokuchava/TokenTrack/releases/latest)
 [![Chrome Extension](https://img.shields.io/badge/Chrome-Extension-yellow.svg?logo=googlechrome)](https://github.com/GiorgiBokuchava/TokenTrack/releases/latest)
 
+<p align="center">
+  <img src="src/screenshots/main%20banner.png" alt="Context Meter — track your AI context across ChatGPT, Claude, and Gemini" width="900"/>
+</p>
+
 ---
 
 ## Screenshots
 
 <table>
   <tr>
-    <td align="center"><strong>ChatGPT — expanded widget</strong></td>
-    <td align="center"><strong>ChatGPT — dark mode (thinking model)</strong></td>
+    <td align="center"><strong>Light mode</strong></td>
+    <td align="center"><strong>Dark mode</strong></td>
   </tr>
   <tr>
-    <td><img src="src/screenshots/Screenshot%202026-06-19%20203721.png" alt="ChatGPT expanded widget" width="480"/></td>
-    <td><img src="src/screenshots/Screenshot%202026-06-19%20204127.png" alt="ChatGPT dark mode" width="480"/></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Gemini — expanded widget</strong></td>
-    <td align="center"><strong>Claude — compact badge</strong></td>
-  </tr>
-  <tr>
-    <td><img src="src/screenshots/Screenshot%202026-06-19%20204032.png" alt="Gemini expanded widget" width="480"/></td>
-    <td><img src="src/screenshots/Screenshot%202026-06-19%20203804.png" alt="Claude compact badge" width="480"/></td>
+    <td><img src="src/screenshots/light%20mode.png" alt="Context Meter widget in light mode" width="360"/></td>
+    <td><img src="src/screenshots/dark%20mode.png" alt="Context Meter widget in dark mode" width="360"/></td>
   </tr>
 </table>
 

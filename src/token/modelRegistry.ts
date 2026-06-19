@@ -39,6 +39,16 @@ const FALLBACK_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "Claude 3 Haiku": 200_000,
   "Claude 2.1": 200_000,
   "Claude 2": 100_000,
+  "Gemini 3 Pro": 1_000_000,
+  "Gemini 3 Flash": 1_000_000,
+  "Gemini 3.5 Pro": 1_000_000,
+  "Gemini 3.5 Flash": 1_000_000,
+  "Gemini 2.5 Pro": 1_000_000,
+  "Gemini 2.5 Flash": 1_000_000,
+  "Gemini 2.0 Flash": 1_000_000,
+  "Gemini 2.0 Flash Thinking": 1_000_000,
+  "Gemini 1.5 Pro": 1_000_000,
+  "Gemini 1.5 Flash": 1_000_000,
 };
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -54,8 +64,38 @@ function collapseWhitespace(raw: string): string {
   return raw.replace(/\s+/g, " ").trim();
 }
 
+function canonicalizeGeminiDisplayName(raw: string): string {
+  const collapsed = collapseWhitespace(raw);
+  const withoutPrefix = collapsed.replace(/^gemini\s+/i, "").trim();
+  if (!withoutPrefix) return "Gemini";
+
+  const versionMatch = withoutPrefix.match(/^(\d+(?:\.\d+)?)\s+(.+)$/);
+  if (versionMatch) {
+    const tier = versionMatch[2]
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(capitalizeSegment)
+      .join(" ");
+    return `Gemini ${versionMatch[1]} ${tier}`;
+  }
+
+  return `Gemini ${withoutPrefix
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(capitalizeSegment)
+    .join(" ")}`;
+}
+
 export function normalizeModelName(raw: string): string {
-  return collapseWhitespace(raw);
+  const collapsed = collapseWhitespace(raw);
+  if (!collapsed) return collapsed;
+
+  if (/^gemini(\s|[-_])/i.test(collapsed)) {
+    return canonicalizeGeminiDisplayName(collapsed);
+  }
+
+  const slugNormalized = normalizeModelSlug(collapsed);
+  return slugNormalized || collapsed;
 }
 
 export function normalizeModelSlug(slug: string): string {
@@ -66,12 +106,33 @@ export function normalizeModelSlug(slug: string): string {
     return normalizeClaudeModelSlug(normalizedSlug);
   }
 
+  if (normalizedSlug.startsWith("gemini-") || normalizedSlug.startsWith("gemini")) {
+    return normalizeGeminiModelSlug(normalizedSlug);
+  }
+
+  const geminiTierMatch = normalizedSlug.match(
+    /^(\d+(?:\.\d+)?)\s+(pro|flash|ultra)(?:\s+([\w][\w\s-]*))?$/,
+  );
+  if (geminiTierMatch) {
+    const suffix = geminiTierMatch[3]
+      ? ` ${capitalizeSegment(geminiTierMatch[3])}`
+      : "";
+    return `Gemini ${geminiTierMatch[1]} ${capitalizeSegment(geminiTierMatch[2])}${suffix}`;
+  }
+
+  if (normalizedSlug.startsWith("gemini ")) {
+    return canonicalizeGeminiDisplayName(slug);
+  }
+
   if (/^o(?:1|3|4)(?:-|$)/.test(normalizedSlug)) {
     return normalizedSlug;
   }
 
   if (!normalizedSlug.startsWith("gpt-")) {
-    return normalizeModelName(slug);
+    if (normalizedSlug.startsWith("gemini")) {
+      return canonicalizeGeminiDisplayName(slug);
+    }
+    return collapseWhitespace(slug);
   }
 
   const parts = normalizedSlug.slice(4).split("-");
@@ -150,6 +211,37 @@ function isClaudeReleaseDatePart(part: string): boolean {
   return /^\d{8}$/.test(part);
 }
 
+function normalizeGeminiModelSlug(normalizedSlug: string): string {
+  const slug = normalizedSlug.replace(/^gemini[-_]?/i, "").trim();
+  if (!slug) return "Gemini";
+
+  const parts = slug.split(/[-_]/).filter(Boolean);
+  if (parts.length === 0) return "Gemini";
+
+  const versionParts: string[] = [];
+  let index = 0;
+
+  while (index < parts.length && /^\d/.test(parts[index])) {
+    versionParts.push(parts[index]);
+    index += 1;
+  }
+
+  const suffix = parts
+    .slice(index)
+    .map(capitalizeSegment)
+    .join(" ");
+
+  if (versionParts.length > 0 && suffix) {
+    return `Gemini ${versionParts.join(".")} ${suffix}`;
+  }
+
+  if (versionParts.length > 0) {
+    return `Gemini ${versionParts.join(".")}`;
+  }
+
+  return suffix ? `Gemini ${suffix}` : "Gemini";
+}
+
 function toModelSlug(identifier: string): string {
   return identifier
     .toLowerCase()
@@ -209,6 +301,17 @@ function lookupFallbackLimit(modelName: string): number | null {
 
 export function updateLiveLimitsRegistry(limits: Record<string, number>): void {
   liveNetworkLimits = { ...liveNetworkLimits, ...limits };
+}
+
+export function registerModelContextLimit(
+  modelName: string,
+  contextWindow: number,
+): void {
+  if (!modelName.trim() || contextWindow <= 0) return;
+
+  const normalized = normalizeModelName(modelName);
+  const slug = toModelSlug(normalized);
+  updateLiveLimitsRegistry({ [slug]: contextWindow });
 }
 
 export function hasLiveLimits(): boolean {

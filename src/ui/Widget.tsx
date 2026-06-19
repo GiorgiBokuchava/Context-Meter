@@ -386,6 +386,13 @@ function getCurrentProvider(): string | null {
     return "claude";
   }
 
+  if (
+    typeof window !== "undefined" &&
+    window.location.hostname.includes("gemini.google.com")
+  ) {
+    return "gemini";
+  }
+
   return null;
 }
 

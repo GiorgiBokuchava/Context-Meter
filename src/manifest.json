@@ -31,6 +31,17 @@
       ],
       "js": ["src/content/content.tsx"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["src/content/pageInterceptorGemini.ts"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["src/content/contentGemini.tsx"],
+      "run_at": "document_idle"
     }
   ]
 }

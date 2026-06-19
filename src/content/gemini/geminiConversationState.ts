@@ -2,6 +2,7 @@ import type { ParsedConversation } from "../adapters/types";
 import {
   isGeminiConversationPayload,
   parseGeminiConversationPayload,
+  extractConversationIdFromPayload,
 } from "./geminiConversationParser";
 
 let parsedConversation: ParsedConversation | null = null;
@@ -48,8 +49,23 @@ export function applyGeminiConversationData(
 ): boolean {
   if (!isGeminiConversationPayload(data)) return false;
 
+  const payloadConversationId = extractConversationIdFromPayload(data);
+  if (urlConversationId) {
+    if (!payloadConversationId || payloadConversationId !== urlConversationId) {
+      return false;
+    }
+  }
+
   const incoming = parseGeminiConversationPayload(data, urlConversationId);
   if (!incoming) return false;
+
+  if (
+    urlConversationId &&
+    incoming.conversationId !== "unknown" &&
+    incoming.conversationId !== urlConversationId
+  ) {
+    return false;
+  }
 
   if (parsedConversation && !shouldReplaceConversation(incoming, parsedConversation)) {
     return false;

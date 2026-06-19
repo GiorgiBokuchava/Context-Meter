@@ -56,26 +56,31 @@ export function createConversationObserver(onChange: ObserverCallback): () => vo
     startObserving();
   }, POLL_INTERVAL_MS);
 
-  window.addEventListener("popstate", scheduleUpdate);
+  const onHistoryNavigation = () => {
+    checkUrlChange();
+    scheduleUpdate();
+  };
+
+  window.addEventListener("popstate", onHistoryNavigation);
 
   const originalPushState = history.pushState.bind(history);
   const originalReplaceState = history.replaceState.bind(history);
 
   history.pushState = (...args) => {
     originalPushState(...args);
-    scheduleUpdate();
+    onHistoryNavigation();
   };
 
   history.replaceState = (...args) => {
     originalReplaceState(...args);
-    scheduleUpdate();
+    onHistoryNavigation();
   };
 
   return () => {
     observer.disconnect();
     if (debounceTimer) clearTimeout(debounceTimer);
     if (pollTimer) clearInterval(pollTimer);
-    window.removeEventListener("popstate", scheduleUpdate);
+    window.removeEventListener("popstate", onHistoryNavigation);
     history.pushState = originalPushState;
     history.replaceState = originalReplaceState;
   };

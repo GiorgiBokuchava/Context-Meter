@@ -303,6 +303,17 @@ export function updateLiveLimitsRegistry(limits: Record<string, number>): void {
   liveNetworkLimits = { ...liveNetworkLimits, ...limits };
 }
 
+export function registerModelContextLimit(
+  modelName: string,
+  contextWindow: number,
+): void {
+  if (!modelName.trim() || contextWindow <= 0) return;
+
+  const normalized = normalizeModelName(modelName);
+  const slug = toModelSlug(normalized);
+  updateLiveLimitsRegistry({ [slug]: contextWindow });
+}
+
 export function hasLiveLimits(): boolean {
   return Object.keys(liveNetworkLimits).length > 0;
 }

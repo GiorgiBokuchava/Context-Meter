@@ -1,6 +1,5 @@
 import {
   getContextWindow,
-  isKnownModel,
   normalizeModelName,
 } from "./modelRegistry";
 import { estimateImagesTokens } from "./imageTokenizer";
@@ -38,6 +37,11 @@ function getPipelineFingerprint(
     i: images.map((img) => img.id),
     f: files.map((f) => [f.id, f.estimatedTokens]),
   });
+}
+
+export function resetTokenPipelineCache(): void {
+  lastPipelineFingerprint = "";
+  lastTokenBreakdownCache = null;
 }
 
 export function buildTokenBreakdown(
@@ -88,9 +92,10 @@ export function buildContextStats(
   const usagePercent =
     contextWindow > 0 ? (tokensUsed / contextWindow) * 100 : 0;
 
-  const displayModel = isKnownModel(normalizedModel)
-    ? normalizedModel
-    : "Unknown Model";
+  const displayModel =
+    normalizedModel && normalizedModel !== "Unknown Model"
+      ? normalizedModel
+      : "Unknown Model";
 
   return {
     model: displayModel,

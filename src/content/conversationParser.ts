@@ -5,6 +5,7 @@ import type {
   MessageRole,
 } from "../shared/types";
 import type { ParsedConversation } from "./adapters/types";
+import { acmDebug } from "../shared/debug";
 
 interface MappingNode {
   id?: string;
@@ -556,12 +557,7 @@ export function extractFilesFromAllVisibleUserMessages(
 
       const sizeBytes = attachment.size ?? 0;
       const name = attachment.name ?? "unknown";
-      console.log("[ACM FILE]", {
-        name,
-        sizeBytes,
-        mimeType,
-        fileTokenSize: attachment.file_token_size,
-      });
+      acmDebug("FILE", { name, sizeBytes, mimeType, fileTokenSize: attachment.file_token_size });
       const estimate = estimateFileTokens(
         name,
         mimeType,
@@ -603,12 +599,7 @@ function extractFilesFromMessage(
 
     const sizeBytes = attachment.size ?? 0;
     const name = attachment.name ?? "unknown";
-    console.log("[ACM FILE]", {
-      name,
-      sizeBytes,
-      mimeType,
-      fileTokenSize: attachment.file_token_size,
-    });
+    acmDebug("FILE", { name, sizeBytes, mimeType, fileTokenSize: attachment.file_token_size });
     const estimate = estimateFileTokens(
       name,
       mimeType,
@@ -698,7 +689,7 @@ export function parseConversationPayload(
   const globalFiles = extractFilesFromAllVisibleUserMessages(data.mapping);
   const globalImages = extractImagesFromAllVisibleMessages(data.mapping);
 
-  console.log("[ACM PARSED]", {
+  acmDebug("PARSED", {
     activeMessages: parsed.messages.length,
     activePathFiles: parsed.files.length,
     globalFiles: globalFiles.length,

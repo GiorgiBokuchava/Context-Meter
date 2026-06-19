@@ -38,6 +38,7 @@ import type {
 import { Widget } from "../ui/Widget";
 import widgetStyles from "../ui/Widget.css?inline";
 import settingsPanelStyles from "../ui/SettingsPanel.css?inline";
+import { acmDebug } from "../shared/debug";
 
 const HOST_ID = "ai-context-meter-root";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
@@ -62,7 +63,7 @@ let latestClaudeOrganizationId: string | null = null;
 const CONVERSATION_REFETCH_DEBOUNCE_MS = 800;
 const CONVERSATION_REFETCH_MIN_INTERVAL_MS = 2500;
 
-console.debug("[ACM] content script loaded", location.href);
+acmDebug("content script loaded", { href: location.href });
 
 function hasConversationMapping(payload: unknown): boolean {
   return (
@@ -192,7 +193,7 @@ function logConversationSnapshot(
     file.sourceMessageId ?? null,
   ]);
 
-  console.debug("[ACM]", label, {
+  acmDebug(label, {
     visibleMessageCount: visibleMessageIds.length,
     messageIds: parsed.messages.map((message) => message.id),
     contentLengths,
@@ -552,10 +553,7 @@ function initModelMessageListener(): void {
         return;
       }
 
-      console.debug(
-        "[ACM] received stream chunk",
-        event.data.chunk.slice(0, 120),
-      );
+      acmDebug("received stream chunk", { preview: event.data.chunk.slice(0, 120) });
 
       processStreamChunk(event.data.chunk);
 
@@ -626,7 +624,7 @@ function init(): void {
 
   loadWidgetSettings().then((settings) => {
     if (settings.disabledSites?.includes(provider)) {
-      console.debug("[ACM] Widget is disabled for this site in settings");
+      acmDebug("widget is disabled for this site in settings");
       return;
     }
 

@@ -12,6 +12,7 @@ import type {
   TokenBreakdown,
   UsageStatus,
 } from "../shared/types";
+import { acmDebug } from "../shared/debug";
 
 function getUsageStatus(usagePercent: number): UsageStatus {
   if (usagePercent >= 90) return "critical";
@@ -49,7 +50,7 @@ export function buildTokenBreakdown(
   images: ImageAttachment[],
   files: FileAttachment[],
 ): TokenBreakdown {
-  console.log("[ACM FILE TOKENS]", files);
+  acmDebug("FILE TOKENS", files);
 
   const conversationText = messages
     .map((message) => `${message.role}: ${message.content}`)

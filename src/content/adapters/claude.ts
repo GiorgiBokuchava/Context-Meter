@@ -189,26 +189,45 @@ function addExtractedContentFile(
   seen: Set<string>,
   sourceMessageId: string | undefined,
 ): void {
+  const mimeType = getMimeType(attachment);
+  if (mimeType.startsWith("image/")) return;
+
   const extractedContent = attachment.extracted_content;
-  if (typeof extractedContent !== "string" || !extractedContent.trim()) {
-    return;
-  }
+  const sizeBytes = getSizeBytes(attachment);
+  const hasExtractedContent =
+    typeof extractedContent === "string" && extractedContent.trim().length > 0;
+
+  if (!hasExtractedContent && sizeBytes <= 0) return;
 
   const id =
     attachment.id ??
-    `${getName(attachment)}:${getSizeBytes(attachment)}:${extractedContent.length}`;
+    (hasExtractedContent
+      ? `${getName(attachment)}:${sizeBytes}:${extractedContent!.length}`
+      : `${getName(attachment)}:${sizeBytes}`);
   if (seen.has(id)) return;
   seen.add(id);
 
-  files.push({
-    id,
-    name: getName(attachment),
-    mimeType: getMimeType(attachment),
-    sizeBytes: getSizeBytes(attachment),
-    sourceMessageId,
-    estimatedTokens: estimateExtractedContentTokens(extractedContent),
-    estimationMethod: "provider-token-size",
-  });
+  if (hasExtractedContent) {
+    files.push({
+      id,
+      name: getName(attachment),
+      mimeType,
+      sizeBytes,
+      sourceMessageId,
+      estimatedTokens: estimateExtractedContentTokens(extractedContent!),
+      estimationMethod: "provider-token-size",
+    });
+  } else {
+    files.push({
+      id,
+      name: getName(attachment),
+      mimeType,
+      sizeBytes,
+      sourceMessageId,
+      estimatedTokens: Math.ceil(sizeBytes / 4),
+      estimationMethod: "text-size-heuristic",
+    });
+  }
 }
 
 function flattenClaudeFiles(files: ClaudeFile[] | undefined): ClaudeAttachment[] {

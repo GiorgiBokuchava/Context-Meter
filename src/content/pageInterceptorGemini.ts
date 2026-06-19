@@ -1,5 +1,3 @@
-console.log("[ACM GEMINI] interceptor loaded");
-
 import {
   parseBatchExecuteResponseWithDiagnostics,
 } from "./gemini/geminiBatchParser";
@@ -113,7 +111,7 @@ function postStreamEnd(): void {
 }
 
 async function refreshLastHnvQhbSnapshot(): Promise<void> {
-  console.log("[ACM GEMINI REFRESH]", {
+  geminiDebug("REFRESH", {
     hasRequest: lastHnvQhbRequest !== null,
     url: lastHnvQhbRequest?.url.slice(0, 80) ?? null,
   });
@@ -125,7 +123,6 @@ async function refreshLastHnvQhbSnapshot(): Promise<void> {
   const { url, method, body } = lastHnvQhbRequest;
   const replayUrl = withFreshReqId(url);
   geminiDebug("replaying captured hNvQHb request", { url: replayUrl.slice(0, 120) });
-  console.log("[ACM GEMINI REPLAY URL]", replayUrl.slice(0, 120));
 
   try {
     const response = await originalFetch(replayUrl, {
@@ -190,13 +187,10 @@ function tryProcessBatchExecuteBody(
   transport: "fetch" | "xhr" | "replay",
   requestInfo?: CapturedBatchRequest,
 ): void {
-  console.log("[ACM GEMINI TRY PROCESS]", {
-    transport,
-    bytes: rawText.length,
-  });
+  geminiDebug("TRY PROCESS", { transport, bytes: rawText.length });
 
   if (!rawText.trim()) {
-    console.log("[ACM GEMINI TRY PROCESS] skipped — empty body");
+    geminiDebug("TRY PROCESS skipped — empty body");
     return;
   }
 
@@ -239,13 +233,11 @@ function processBatchExecuteResponse(
   rawText: string,
   requestInfo?: CapturedBatchRequest,
 ): void {
-  console.log("[ACM GEMINI PROCESS RESPONSE]", {
-    bytes: rawText.length,
-  });
+  geminiDebug("PROCESS RESPONSE", { bytes: rawText.length });
 
   const { payloads, diagnostics } = parseBatchExecuteResponseWithDiagnostics(rawText);
 
-  console.log("[ACM GEMINI PARSE RESULT]", {
+  geminiDebug("PARSE RESULT", {
     payloadCount: payloads.length,
     rpcIds: payloads.map((entry) => entry.rpcId),
     frameCount: diagnostics.frameCount,
@@ -256,7 +248,6 @@ function processBatchExecuteResponse(
   });
 
   if (payloads.length === 0) {
-    console.log("[ACM GEMINI PARSE RESULT] no wrb.fr payloads — preview:", rawText.slice(0, 200));
     geminiDebugWarn("batchexecute: no wrb.fr payloads found", {
       preview: rawText.slice(0, 200),
     });
@@ -270,7 +261,7 @@ function processBatchExecuteResponse(
     const hasConversation = isGeminiConversationPayload(innerJson);
     const liveLimits = extractGeminiModelLimits(innerJson);
 
-    console.log("[ACM GEMINI PAYLOAD TYPE]", { rpcId, hasConversation, modelSlug });
+    geminiDebug("PAYLOAD TYPE", { rpcId, hasConversation, modelSlug });
 
     if (Object.keys(liveLimits).length > 0) {
       notifyLimitsDiscovered(liveLimits);
@@ -278,7 +269,7 @@ function processBatchExecuteResponse(
 
     if (hasConversation) {
       const parsed = parseGeminiConversationPayload(innerJson);
-      console.log("[ACM GEMINI CONVERSATION SIZE]", {
+      geminiDebug("CONVERSATION SIZE", {
         rpcId,
         messageCount: parsed?.messages.length ?? 0,
         imageCount: parsed?.images.length ?? 0,
@@ -325,7 +316,7 @@ function processBatchExecuteResponse(
       ? parseGeminiConversationPayload(captured.innerJson)
       : null;
     lastCapturedConversationId = capturedParsed?.conversationId ?? null;
-    console.log("[ACM GEMINI STORED REQUEST]", {
+    geminiDebug("STORED REQUEST", {
       url: requestInfo.url.slice(0, 80),
       bodyLength: requestInfo.body.length,
       conversationId: lastCapturedConversationId,
@@ -352,7 +343,7 @@ if (!window[PATCH_FLAG]) {
             ? String(input.url)
             : "";
 
-    console.log("[ACM GEMINI] fetch", url);
+    geminiDebug("fetch", { url });
 
     const batchRequestInfo: CapturedBatchRequest | undefined = isBatchExecuteUrl(url)
       ? {
@@ -400,7 +391,7 @@ if (!window[PATCH_FLAG]) {
     const url = String(args[1] ?? "");
     xhrInfo.set(this, { url, method, headers: {}, body: "" });
     if (isBatchExecuteUrl(url)) trackReqId(url);
-    console.log("[ACM GEMINI XHR]", url);
+    geminiDebug("XHR open", { url });
     return (originalOpen as (...args: any[]) => void).apply(this, args);
   };
 
@@ -428,7 +419,7 @@ if (!window[PATCH_FLAG]) {
     }
 
     if (isStreamGenerateUrl(url)) {
-      console.log("[ACM GEMINI XHR STREAM]", url.slice(0, 120));
+      geminiDebug("XHR STREAM", { url: url.slice(0, 120) });
       attachStreamGenerateXhrListeners(this);
     }
 
@@ -445,10 +436,7 @@ if (!window[PATCH_FLAG]) {
 
           const body =
             typeof this.responseText === "string" ? this.responseText : "";
-          console.log("[ACM GEMINI XHR RESPONSE]", url.slice(0, 120), {
-            status: this.status,
-            bytes: body.length,
-          });
+          geminiDebug("XHR RESPONSE", { url: url.slice(0, 120), status: this.status, bytes: body.length });
           tryProcessBatchExecuteBody(body, "xhr", capturedInfo);
         },
         { once: true },

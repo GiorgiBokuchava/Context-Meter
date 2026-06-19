@@ -347,21 +347,21 @@ function applyConversationPayload(
     return;
   }
 
-  console.log("[ACM GEMINI FULL PARSED CONVERSATION]", {
-      conversationId: parsed.conversationId,
-      modelSlug: parsed.modelSlug ?? null,
-      messageCount: parsed.messages.length,
-      imageCount: parsed.images.length,
-      fileCount: parsed.files.length,
-      messages: parsed.messages.map((message, index) => ({
-        index,
-        id: message.id ?? null,
-        role: message.role,
-        charCount: message.content.length,
-        content: message.content,
-      })),
-      images: parsed.images,
-      files: parsed.files,
+  geminiDebug("full parsed conversation", {
+    conversationId: parsed.conversationId,
+    modelSlug: parsed.modelSlug ?? null,
+    messageCount: parsed.messages.length,
+    imageCount: parsed.images.length,
+    fileCount: parsed.files.length,
+    messages: parsed.messages.map((message, index) => ({
+      index,
+      id: message.id ?? null,
+      role: message.role,
+      charCount: message.content.length,
+      content: message.content,
+    })),
+    images: parsed.images,
+    files: parsed.files,
   });
 
   generationActive = false;
@@ -460,7 +460,7 @@ function initMessageListener(): void {
 function init(): void {
   loadWidgetSettings().then((settings) => {
     if (settings.disabledSites?.includes("gemini")) {
-      console.debug("[ACM] Widget is disabled for Gemini in settings");
+      geminiDebug("widget is disabled for Gemini in settings");
       return;
     }
 

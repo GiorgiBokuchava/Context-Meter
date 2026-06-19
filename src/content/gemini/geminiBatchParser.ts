@@ -9,6 +9,7 @@
  *   <byte-length>
  *   <json>
  */
+import { geminiDebug } from "./geminiDebug";
 
 export interface BatchExecutePayload {
   innerJson: unknown;
@@ -286,14 +287,14 @@ export function parseBatchExecuteResponseWithDiagnostics(
 
   const deduped = dedupePayloads(payloads);
 
-  console.log("[ACM GEMINI PARSE FRAMES]", {
+  geminiDebug("PARSE FRAMES", {
     strippedBytes: stripped.length,
     frameCount: frames.length,
     frameLengths,
     jsonParseFailures,
   });
 
-  console.log("[ACM GEMINI PARSE WRB.FR]", {
+  geminiDebug("PARSE WRB.FR", {
     recordCount: wrbFrRecords.length,
     records: wrbFrRecords,
     usedFallback,

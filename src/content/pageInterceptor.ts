@@ -1,3 +1,5 @@
+import { acmDebug } from "../shared/debug";
+
 const MODEL_ENDPOINT = "/backend-api/settings/user_last_used_model_config";
 const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
@@ -12,7 +14,7 @@ const PATCH_FLAG = "__contextMeterFetchPatched";
 
 type ProviderId = "chatgpt" | "claude";
 
-console.debug("[ACM] page interceptor loaded", location.href);
+acmDebug("page interceptor loaded", { href: location.href });
 
 interface ModelsApiEntry {
   slug?: string;
@@ -298,7 +300,7 @@ if (!window[PATCH_FLAG]) {
     const reader = response.clone().body?.getReader();
     if (!reader) return;
 
-    console.debug("[ACM] intercepted /backend-api/f/conversation");
+    acmDebug("intercepted /backend-api/f/conversation");
 
     window.postMessage(
       { type: CONVERSATION_STREAM_RESET_MESSAGE_TYPE },
@@ -319,7 +321,7 @@ if (!window[PATCH_FLAG]) {
         buffer = remainder;
 
         for (const block of blocks) {
-          console.debug("[ACM] posting stream chunk", block.slice(0, 120));
+          acmDebug("posting stream chunk", { preview: block.slice(0, 120) });
           window.postMessage(
             {
               type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,
@@ -336,7 +338,7 @@ if (!window[PATCH_FLAG]) {
       const tail = remainder.trim() ? remainder : "";
 
       for (const block of blocks) {
-        console.debug("[ACM] posting stream chunk", block.slice(0, 120));
+        acmDebug("posting stream chunk", { preview: block.slice(0, 120) });
         window.postMessage(
           {
             type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,
@@ -347,7 +349,7 @@ if (!window[PATCH_FLAG]) {
       }
 
       if (tail) {
-        console.debug("[ACM] posting stream chunk tail", tail.slice(0, 120));
+        acmDebug("posting stream chunk tail", { preview: tail.slice(0, 120) });
         window.postMessage(
           {
             type: CONVERSATION_STREAM_CHUNK_MESSAGE_TYPE,

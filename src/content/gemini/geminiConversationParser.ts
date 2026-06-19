@@ -1,14 +1,26 @@
 import type { ParsedConversation } from "../adapters/types";
-import type { ChatMessage, MessageRole } from "../../shared/types";
-import { extractModelSlug } from "./geminiModelParser";
+import type {
+  ChatMessage,
+  FileAttachment,
+  ImageAttachment,
+} from "../../shared/types";
+import { geminiDebug } from "./geminiDebug";
+import { resolveModelContextWindow } from "./geminiContextWindowParser";
+import { parseGeminiModelIdentifier } from "./geminiModelParser";
+import {
+  extractTurnsFromPayload as findTurnsInPayload,
+  isGeminiTurn,
+  rankTurnsByRecency,
+} from "./geminiTurnUtils";
+
 const CONVERSATION_ID_PATTERN = /^c_[a-f0-9]+$/i;
 const HEX_CONVERSATION_ID_PATTERN = /^[a-f0-9]{12,}$/i;
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+const REQUEST_ID_PATTERN = /^r_[a-f0-9]+$/i;
+const RESPONSE_ID_PATTERN = /^rc_[a-f0-9]+$/i;
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
+interface ParseDiagnostics {
+  duplicateMessagesSkipped: number;
+  duplicateAttachmentsSkipped: number;
 }
 
 function normalizeConversationId(raw: string): string {
@@ -19,163 +31,35 @@ function normalizeConversationId(raw: string): string {
   return trimmed;
 }
 
-function extractTextFromParts(parts: unknown): string {
-  if (typeof parts === "string") return parts;
-
-  if (!Array.isArray(parts)) return "";
-
-  let text = "";
-  for (const part of parts) {
-    if (typeof part === "string") {
-      text += part;
-    } else if (Array.isArray(part) && isNonEmptyString(part[0])) {
-      text += part[0];
-    } else if (isRecord(part) && isNonEmptyString(part.text)) {
-      text += part.text;
-    }
-  }
-  return text.trim();
-}
-
-function extractUserTextFromTurn(turn: unknown[]): string | null {
-  const direct = turn[2];
-  if (Array.isArray(direct)) {
-    const nested = direct[0];
-    if (Array.isArray(nested) && isNonEmptyString(nested[0])) {
-      return nested[0].trim();
-    }
-    if (isNonEmptyString(direct[0])) {
-      return direct[0].trim();
-    }
-  }
-  if (isNonEmptyString(direct)) {
-    return direct.trim();
-  }
-  return null;
-}
-
-function extractAssistantTextFromTurn(turn: unknown[]): string | null {
-  const responseArea = turn[3];
-  if (!Array.isArray(responseArea)) return null;
-
-  const candidates = responseArea[0];
-  if (Array.isArray(candidates)) {
-    const parts = candidates[1];
-    const text = extractTextFromParts(parts);
-    if (text) return text;
-  }
-
-  const fallback = collectStrings(responseArea, 12_000).join("").trim();
-  return fallback || null;
-}
-
-function collectStrings(
-  value: unknown,
-  budget: number,
-  depth = 0,
-): string[] {
-  if (budget <= 0 || depth > 12) return [];
-
-  if (typeof value === "string") {
-    if (value.length > 4_000) return [];
-    return [value];
-  }
-
-  if (!Array.isArray(value)) return [];
-
-  const strings: string[] = [];
-  for (const item of value) {
-    if (budget <= 0) break;
-    const collected = collectStrings(item, budget, depth + 1);
-    for (const piece of collected) {
-      strings.push(piece);
-      budget -= piece.length;
-      if (budget <= 0) break;
-    }
-  }
-  return strings;
-}
-
 export function looksLikeGeminiTurn(turn: unknown): boolean {
-  if (!Array.isArray(turn) || turn.length < 3) return false;
-
-  const userText = extractUserTextFromTurn(turn);
-  const assistantText = extractAssistantTextFromTurn(turn);
-
-  return Boolean(userText || assistantText);
+  return isGeminiTurn(turn);
 }
 
-function selectBestTurnCandidate(candidates: unknown[][]): unknown[] | null {
-  let best: unknown[] | null = null;
-  let bestContentLength = 0;
+function extractTurnsFromPayload(data: unknown): unknown[] | null {
+  const turns = findTurnsInPayload(data);
+  if (!turns || turns.length === 0) return null;
 
-  for (const candidate of candidates) {
-    // Parse actual messages and measure total content — more robust than counting
-    // heuristic "valid turns" since real user/assistant text dwarfs false-positive
-    // matches like hex IDs or metadata arrays.
-    const messages = parseMessagesFromTurns(candidate);
-    const contentLength = messages.reduce((sum, m) => sum + m.content.length, 0);
-
-    if (contentLength > bestContentLength) {
-      best = candidate;
-      bestContentLength = contentLength;
-    }
-  }
-
-  return best;
-}
-
-export function extractTurnsFromPayload(data: unknown): unknown[] | null {
-  if (!Array.isArray(data)) return null;
-
-  const candidates: unknown[][] = [];
-
-  function walk(node: unknown): void {
-    if (!Array.isArray(node)) return;
-
-    if (node.some(looksLikeGeminiTurn)) {
-      candidates.push(node);
-    }
-
-    for (const child of node) {
-      walk(child);
-    }
-  }
-
-  walk(data);
-
-  const best = selectBestTurnCandidate(candidates);
-
-  console.log("[ACM GEMINI TURN CANDIDATES]", {
-    candidateCount: candidates.length,
-    selectedLength: best?.length ?? 0,
-  });
-
-  return best;
+  geminiDebug("turn list located", { turnCount: turns.length });
+  return turns;
 }
 
 export function isGeminiConversationPayload(data: unknown): boolean {
   const turns = extractTurnsFromPayload(data);
-  if (!turns || turns.length === 0) return false;
-
-  let validTurns = 0;
-  for (const turn of turns) {
-    if (looksLikeGeminiTurn(turn)) validTurns += 1;
-  }
-
-  return validTurns > 0;
+  return Boolean(turns && turns.length > 0);
 }
 
 export function isFullGeminiConversationSnapshot(data: unknown): boolean {
   const turns = extractTurnsFromPayload(data);
-  if (!turns) return false;
+  if (!turns || turns.length === 0) return false;
 
   if (turns.length >= 2) return true;
 
   const singleTurn = turns[0];
   if (!Array.isArray(singleTurn)) return false;
 
-  const hasUser = Boolean(extractUserTextFromTurn(singleTurn));
+  const hasUser =
+    Boolean(extractUserTextFromTurn(singleTurn)) ||
+    extractAttachmentsFromUserArea(singleTurn[2]).length > 0;
   const hasAssistant = Boolean(extractAssistantTextFromTurn(singleTurn));
   return hasUser && hasAssistant;
 }
@@ -204,29 +88,486 @@ function findConversationIdInValue(value: unknown, depth = 0): string | null {
 }
 
 export function extractConversationId(data: unknown): string | null {
+  const turns = extractTurnsFromPayload(data);
+  if (turns && turns.length > 0) {
+    for (const turn of turns) {
+      if (!Array.isArray(turn)) continue;
+      for (const idBlock of [turn[1], turn[0]]) {
+        if (
+          Array.isArray(idBlock) &&
+          typeof idBlock[0] === "string" &&
+          CONVERSATION_ID_PATTERN.test(idBlock[0])
+        ) {
+          return normalizeConversationId(idBlock[0]);
+        }
+      }
+    }
+  }
+
   if (!Array.isArray(data)) return null;
   return findConversationIdInValue(data);
 }
 
+export function extractConversationIdFromPayload(data: unknown): string | null {
+  return extractConversationId(data);
+}
+
 export { extractModelSlug } from "./geminiModelParser";
-function parseMessagesFromTurns(turns: unknown[]): ChatMessage[] {
-  const messages: ChatMessage[] = [];
+
+function extractUserTextFromTurn(turn: unknown[]): string {
+  const userArea = turn[2];
+  if (!Array.isArray(userArea)) return "";
+
+  const first = userArea[0];
+  if (!Array.isArray(first)) return "";
+
+  const text = first[0];
+  return typeof text === "string" ? text.trim() : "";
+}
+
+function extractAssistantTextFromTurn(turn: unknown[]): string | null {
+  const responseArea = turn[3];
+  if (!Array.isArray(responseArea)) return null;
+
+  const block = responseArea[0];
+  if (!Array.isArray(block)) return null;
+
+  const compact = block[0];
+  if (!Array.isArray(compact)) return null;
+
+  const textContainer = compact[1];
+  if (!Array.isArray(textContainer)) return null;
+
+  const text = textContainer[0];
+  if (typeof text !== "string") return null;
+
+  const trimmed = text.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function extractUserMessageId(turn: unknown[]): string | null {
+  const currentIds = turn[1];
+  if (
+    Array.isArray(currentIds) &&
+    typeof currentIds[1] === "string" &&
+    REQUEST_ID_PATTERN.test(currentIds[1])
+  ) {
+    return currentIds[1];
+  }
+
+  const prevIds = turn[0];
+  if (
+    Array.isArray(prevIds) &&
+    typeof prevIds[1] === "string" &&
+    REQUEST_ID_PATTERN.test(prevIds[1])
+  ) {
+    return prevIds[1];
+  }
+
+  return null;
+}
+
+function extractAssistantMessageId(turn: unknown[]): string | null {
+  const currentIds = turn[1];
+  if (
+    Array.isArray(currentIds) &&
+    typeof currentIds[2] === "string" &&
+    RESPONSE_ID_PATTERN.test(currentIds[2])
+  ) {
+    return currentIds[2];
+  }
+
+  const responseArea = turn[3];
+  if (!Array.isArray(responseArea)) return null;
+
+  const compact = responseArea[0]?.[0];
+  if (
+    Array.isArray(compact) &&
+    typeof compact[0] === "string" &&
+    RESPONSE_ID_PATTERN.test(compact[0])
+  ) {
+    return compact[0];
+  }
+
+  return null;
+}
+
+interface RawGeminiAttachment {
+  name: string;
+  mimeType: string;
+  blobId: string | null;
+  imageUrl: string | null;
+  downloadUrl: string | null;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+function isAttachmentEntry(node: unknown): node is unknown[] {
+  return (
+    Array.isArray(node) &&
+    node.length >= 12 &&
+    typeof node[2] === "string" &&
+    typeof node[11] === "string" &&
+    node[11].includes("/")
+  );
+}
+
+function extractDownloadUrl(entry: unknown[]): string | null {
+  if (typeof entry[3] === "string" && entry[3].startsWith("http")) {
+    return entry[3];
+  }
+
+  const urls = entry[7];
+  if (!Array.isArray(urls)) return null;
+
+  for (const url of urls) {
+    if (
+      typeof url === "string" &&
+      url.includes("usercontent.google.com/download")
+    ) {
+      return url;
+    }
+  }
+
+  for (const url of urls) {
+    if (typeof url === "string" && url.startsWith("http")) {
+      return url;
+    }
+  }
+
+  return null;
+}
+
+function parseAttachmentEntry(entry: unknown[]): RawGeminiAttachment | null {
+  if (!isAttachmentEntry(entry)) return null;
+
+  const mimeType = entry[11] as string;
+  const name = entry[2] as string;
+  const blobId = typeof entry[5] === "string" ? entry[5] : null;
+  const dims = entry[15];
+
+  let width = 0;
+  let height = 0;
+  let sizeBytes = 0;
+  if (Array.isArray(dims) && dims.length >= 3) {
+    width = typeof dims[0] === "number" ? dims[0] : 0;
+    height = typeof dims[1] === "number" ? dims[1] : 0;
+    sizeBytes = typeof dims[2] === "number" ? dims[2] : 0;
+  }
+
+  const imageUrl =
+    typeof entry[3] === "string" && entry[3].startsWith("http") ? entry[3] : null;
+  const downloadUrl = extractDownloadUrl(entry);
+
+  return {
+    name,
+    mimeType,
+    blobId,
+    imageUrl,
+    downloadUrl,
+    width,
+    height,
+    sizeBytes,
+  };
+}
+
+function extractAttachmentsFromUserArea(userArea: unknown): RawGeminiAttachment[] {
+  const attachments: RawGeminiAttachment[] = [];
+  const seenInArea = new Set<unknown[]>();
+
+  function walk(node: unknown): void {
+    if (!Array.isArray(node)) return;
+
+    if (isAttachmentEntry(node)) {
+      if (seenInArea.has(node)) return;
+      seenInArea.add(node);
+
+      const parsed = parseAttachmentEntry(node);
+      if (parsed) attachments.push(parsed);
+      return;
+    }
+
+    for (const child of node) {
+      walk(child);
+    }
+  }
+
+  walk(userArea);
+  return attachments;
+}
+
+function imageDedupeKeys(attachment: RawGeminiAttachment): string[] {
+  if (attachment.blobId) return [`blob:${attachment.blobId}`];
+  if (attachment.imageUrl) return [`url:${attachment.imageUrl}`];
+  return [
+    `dims:${attachment.name}:${attachment.width}x${attachment.height}:${attachment.sizeBytes}`,
+  ];
+}
+
+function fileDedupeKeys(attachment: RawGeminiAttachment): string[] {
+  if (attachment.blobId) return [`blob:${attachment.blobId}`];
+  if (attachment.downloadUrl) return [`url:${attachment.downloadUrl}`];
+  return [`file:${attachment.name}:${attachment.mimeType}`];
+}
+
+function turnHasAssistantResponse(turn: unknown[]): boolean {
+  return Boolean(extractAssistantMessageId(turn) && extractAssistantTextFromTurn(turn));
+}
+
+function extractModelDisplayNameFromAssistantArea(
+  assistantArea: unknown,
+): string | null {
+  if (!Array.isArray(assistantArea)) return null;
+
+  const canonical =
+    typeof assistantArea[21] === "string" ? assistantArea[21].trim() : "";
+  if (canonical) return canonical;
+
+  for (const item of assistantArea) {
+    if (typeof item === "string" && parseGeminiModelIdentifier(item)) {
+      return item.trim();
+    }
+  }
+
+  return null;
+}
+
+function normalizeGeminiModelDisplayName(rawModel: string): string | undefined {
+  const trimmed = rawModel.trim();
+  if (!trimmed) return undefined;
+
+  return (
+    parseGeminiModelIdentifier(trimmed) ??
+    parseGeminiModelIdentifier(`Gemini ${trimmed}`) ??
+    undefined
+  );
+}
+
+function addImageAttachment(
+  images: ImageAttachment[],
+  seen: Set<string>,
+  raw: RawGeminiAttachment,
+  sourceMessageId: string | undefined,
+  diagnostics: ParseDiagnostics,
+): void {
+  if (!raw.mimeType.startsWith("image/")) return;
+  if (raw.width <= 0 || raw.height <= 0) return;
+
+  const src = raw.imageUrl ?? raw.blobId ?? raw.name;
+  const keys = imageDedupeKeys(raw);
+  if (keys.some((key) => seen.has(key))) {
+    diagnostics.duplicateAttachmentsSkipped += 1;
+    return;
+  }
+
+  for (const key of keys) seen.add(key);
+
+  images.push({
+    id: raw.blobId ?? src,
+    src,
+    width: raw.width,
+    height: raw.height,
+    sizeBytes: raw.sizeBytes > 0 ? raw.sizeBytes : undefined,
+    sourceMessageId,
+  });
+}
+
+function addFileAttachment(
+  files: FileAttachment[],
+  seen: Set<string>,
+  raw: RawGeminiAttachment,
+  sourceMessageId: string | undefined,
+  diagnostics: ParseDiagnostics,
+): void {
+  if (raw.mimeType.startsWith("image/")) return;
+
+  const keys = fileDedupeKeys(raw);
+  if (keys.some((key) => seen.has(key))) {
+    diagnostics.duplicateAttachmentsSkipped += 1;
+    return;
+  }
+
+  for (const key of keys) seen.add(key);
+
+  const id = raw.blobId ?? raw.downloadUrl ?? `${raw.name}:${raw.mimeType}`;
+
+  files.push({
+    id,
+    name: raw.name,
+    mimeType: raw.mimeType,
+    sizeBytes: 0,
+    sourceMessageId,
+    estimatedTokens: 0,
+    estimationMethod: "unsupported",
+  });
+}
+
+interface TurnMessages {
+  user: ChatMessage | null;
+  assistant: ChatMessage | null;
+  modelDisplayName: string | null;
+  attachments: RawGeminiAttachment[];
+}
+
+function extractTurnMessages(turn: unknown[]): TurnMessages {
+  const userId = extractUserMessageId(turn);
+  const userText = extractUserTextFromTurn(turn);
+  const attachments = extractAttachmentsFromUserArea(turn[2]);
+  const hasUserContent = userText.length > 0 || attachments.length > 0;
+
+  const user: ChatMessage | null =
+    hasUserContent && userId
+      ? { id: userId, role: "user", content: userText }
+      : hasUserContent
+        ? { role: "user", content: userText }
+        : null;
+
+  const assistantId = extractAssistantMessageId(turn);
+  const assistantText = extractAssistantTextFromTurn(turn);
+  const assistant: ChatMessage | null =
+    assistantText && assistantId
+      ? { id: assistantId, role: "assistant", content: assistantText }
+      : assistantText
+        ? { role: "assistant", content: assistantText }
+        : null;
+
+  return {
+    user,
+    assistant,
+    modelDisplayName: extractModelDisplayNameFromAssistantArea(turn[3]),
+    attachments,
+  };
+}
+
+function mergeMessagesFromTurns(
+  turns: unknown[],
+  images: ImageAttachment[],
+  files: FileAttachment[],
+  diagnostics: ParseDiagnostics,
+): ChatMessage[] {
+  const messageOrder: string[] = [];
+  const messagesByKey = new Map<string, ChatMessage>();
+  const imageSeen = new Set<string>();
+  const fileSeen = new Set<string>();
+  let fallbackCounter = 0;
+
+  const rememberMessage = (
+    message: ChatMessage,
+    replaceExisting: boolean,
+  ): void => {
+    const key =
+      message.id ??
+      `${message.role}:fallback:${fallbackCounter++}:${message.content.slice(0, 32)}`;
+
+    if (messagesByKey.has(key)) {
+      diagnostics.duplicateMessagesSkipped += 1;
+      if (replaceExisting) {
+        messagesByKey.set(key, message);
+      }
+      return;
+    }
+
+    messagesByKey.set(key, message);
+    messageOrder.push(key);
+  };
 
   for (const turn of turns) {
     if (!Array.isArray(turn)) continue;
 
-    const userText = extractUserTextFromTurn(turn);
-    if (userText) {
-      messages.push({ role: "user" as MessageRole, content: userText });
+    const extracted = extractTurnMessages(turn);
+    const sourceMessageId =
+      extracted.user?.id ?? extracted.assistant?.id ?? undefined;
+
+    if (extracted.user) {
+      rememberMessage(extracted.user, false);
     }
 
-    const assistantText = extractAssistantTextFromTurn(turn);
-    if (assistantText) {
-      messages.push({ role: "assistant" as MessageRole, content: assistantText });
+    if (extracted.assistant) {
+      rememberMessage(extracted.assistant, true);
+    }
+
+    for (const attachment of extracted.attachments) {
+      addImageAttachment(
+        images,
+        imageSeen,
+        attachment,
+        sourceMessageId,
+        diagnostics,
+      );
+      addFileAttachment(files, fileSeen, attachment, sourceMessageId, diagnostics);
     }
   }
 
-  return messages;
+  return messageOrder
+    .map((key) => messagesByKey.get(key))
+    .filter((message): message is ChatMessage => Boolean(message));
+}
+
+function resolveModelSlug(turns: unknown[]): string | undefined {
+  for (const { index, turn, timestamp } of rankTurnsByRecency(turns)) {
+    if (!turnHasAssistantResponse(turn)) continue;
+
+    const rawModel = extractModelDisplayNameFromAssistantArea(turn[3]);
+    if (!rawModel) continue;
+
+    const modelSlug = normalizeGeminiModelDisplayName(rawModel);
+    if (!modelSlug) continue;
+
+    geminiDebug("model resolved from hNvQHb turn", {
+      turnIndex: index,
+      timestamp,
+      rawModel,
+      modelSlug,
+    });
+    return modelSlug;
+  }
+
+  return undefined;
+}
+
+function formatParsedConversationSnapshot(
+  parsed: ParsedConversation,
+  turnCount: number,
+  diagnostics: ParseDiagnostics,
+): Record<string, unknown> {
+  return {
+    conversationId: parsed.conversationId,
+    modelSlug: parsed.modelSlug ?? null,
+    modelContextWindow: parsed.modelContextWindow ?? null,
+    turnCount,
+    duplicateMessagesSkipped: diagnostics.duplicateMessagesSkipped,
+    duplicateAttachmentsSkipped: diagnostics.duplicateAttachmentsSkipped,
+    messages: parsed.messages.map((message) => ({
+      id: message.id ?? null,
+      role: message.role,
+      text: message.content,
+    })),
+    images: parsed.images.map((image) => ({
+      id: image.id,
+      width: image.width,
+      height: image.height,
+      sizeBytes: image.sizeBytes ?? null,
+      sourceMessageId: image.sourceMessageId ?? null,
+    })),
+    files: parsed.files.map((file) => ({
+      id: file.id,
+      name: file.name,
+      mimeType: file.mimeType,
+      sourceMessageId: file.sourceMessageId ?? null,
+    })),
+  };
+}
+
+function logParsedConversationSnapshot(
+  parsed: ParsedConversation,
+  turnCount: number,
+  diagnostics: ParseDiagnostics,
+): void {
+  const snapshot = formatParsedConversationSnapshot(parsed, turnCount, diagnostics);
+
+  geminiDebug("parsed conversation snapshot", snapshot);
+  geminiDebug("parsed conversation snapshot (json)", JSON.stringify(snapshot, null, 2));
 }
 
 export function parseGeminiConversationPayload(
@@ -238,19 +579,36 @@ export function parseGeminiConversationPayload(
   const turns = extractTurnsFromPayload(data);
   if (!turns) return null;
 
-  const messages = parseMessagesFromTurns(turns);
+  const diagnostics: ParseDiagnostics = {
+    duplicateMessagesSkipped: 0,
+    duplicateAttachmentsSkipped: 0,
+  };
+
+  const images: ImageAttachment[] = [];
+  const files: FileAttachment[] = [];
+  const messages = mergeMessagesFromTurns(turns, images, files, diagnostics);
+
   if (messages.length === 0) return null;
 
+  const payloadConversationId = extractConversationId(data);
   const conversationId =
+    payloadConversationId ??
     urlConversationId ??
-    extractConversationId(data) ??
     "unknown";
 
-  return {
+  const modelSlug = resolveModelSlug(turns);
+  const modelContextWindow = resolveModelContextWindow(turns, modelSlug);
+
+  const parsed: ParsedConversation = {
     conversationId,
-    modelSlug: extractModelSlug(data) ?? undefined,
+    modelSlug,
+    modelContextWindow,
     messages,
-    images: [],
-    files: [],
+    images,
+    files,
   };
+
+  logParsedConversationSnapshot(parsed, turns.length, diagnostics);
+
+  return parsed;
 }

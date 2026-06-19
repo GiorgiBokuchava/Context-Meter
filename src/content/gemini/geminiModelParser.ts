@@ -9,7 +9,7 @@ import { normalizeModelName } from "../../token/modelRegistry";
 const GEMINI_SLUG_PATTERN = /^gemini[\w.-]+$/i;
 const GEMINI_PREFIXED_NAME_PATTERN = /^gemini\s+(.+)$/i;
 const GEMINI_TIER_NAME_PATTERN =
-  /^(\d+(?:\.\d+)?)\s+(Pro|Flash|Ultra)(?:\s+([\w][\w\s-]*))?$/i;
+  /^(\d+(?:\.\d+)?)\s+((?:Pro|Flash|Ultra)(?:[- ][\w]+)*)\s*$/i;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -18,14 +18,6 @@ function isNonEmptyString(value: unknown): value is string {
 function capitalizeWord(word: string): string {
   if (!word) return word;
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
-}
-
-function capitalizePhrase(phrase: string): string {
-  return phrase
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(capitalizeWord)
-    .join(" ");
 }
 
 export function parseGeminiModelIdentifier(raw: string): string | null {
@@ -38,18 +30,33 @@ export function parseGeminiModelIdentifier(raw: string): string | null {
 
   const prefixed = trimmed.match(GEMINI_PREFIXED_NAME_PATTERN);
   if (prefixed) {
-    return normalizeModelName(`Gemini ${capitalizePhrase(prefixed[1])}`);
+    const tierMatch = prefixed[1].trim().match(GEMINI_TIER_NAME_PATTERN);
+    if (tierMatch) {
+      const tier = tierMatch[2]
+        .split(/[-\s]+/)
+        .filter(Boolean)
+        .map(capitalizeWord)
+        .join(" ");
+      return normalizeModelName(`Gemini ${tierMatch[1]} ${tier}`);
+    }
+    return null;
   }
 
   const tierMatch = trimmed.match(GEMINI_TIER_NAME_PATTERN);
   if (tierMatch) {
-    const suffix = tierMatch[3] ? ` ${capitalizePhrase(tierMatch[3])}` : "";
-    return normalizeModelName(
-      `Gemini ${tierMatch[1]} ${capitalizeWord(tierMatch[2])}${suffix}`,
-    );
+    const tier = tierMatch[2]
+      .split(/[-\s]+/)
+      .filter(Boolean)
+      .map(capitalizeWord)
+      .join(" ");
+    return normalizeModelName(`Gemini ${tierMatch[1]} ${tier}`);
   }
 
   return null;
+}
+
+export function isAuthoritativeGeminiModelName(raw: string): boolean {
+  return parseGeminiModelIdentifier(raw) !== null;
 }
 
 function looksLikeModelMetadataArray(arr: unknown[]): boolean {

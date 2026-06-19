@@ -9,13 +9,16 @@ import {
   isGeminiConversationPayload,
   parseGeminiConversationPayload,
 } from "./gemini/geminiConversationParser";
+import { extractGeminiModelLimits } from "./gemini/geminiContextWindowParser";
 import { geminiDebug, geminiDebugWarn } from "./gemini/geminiDebug";
 
 const CONVERSATION_PAYLOAD_MESSAGE_TYPE = "CONTEXT_METER_CONVERSATION_PAYLOAD";
 const MODEL_MESSAGE_TYPE = "CONTEXT_METER_MODEL_CHANGED";
+const LIMITS_MESSAGE_TYPE = "CONTEXT_METER_LIMITS_DISCOVERED";
 const STREAM_START_MESSAGE_TYPE = "CONTEXT_METER_STREAM_START";
 const STREAM_END_MESSAGE_TYPE = "CONTEXT_METER_STREAM_END";
 const FORCE_REFRESH_MESSAGE_TYPE = "CONTEXT_METER_FORCE_REFRESH";
+const CHAT_CHANGED_MESSAGE_TYPE = "CONTEXT_METER_CHAT_CHANGED";
 const PATCH_FLAG = "__contextMeterGeminiFetchPatched";
 const BATCHEXECUTE_PATH = "/_/BardChatUi/data/batchexecute";
 const STREAM_GENERATE_PATH =
@@ -46,6 +49,7 @@ interface XhrInfo {
 let originalFetch: typeof window.fetch = window.fetch;
 
 let lastHnvQhbRequest: CapturedBatchRequest | null = null;
+let lastCapturedConversationId: string | null = null;
 let maxBatchReqId = 0;
 const xhrInfo = new WeakMap<XMLHttpRequest, XhrInfo>();
 
@@ -212,10 +216,21 @@ function notifyConversationPayload(
   );
 }
 
-function notifyModelChange(modelSlug: string): void {
-  geminiDebug("postMessage MODEL_CHANGED", { modelSlug });
+function notifyModelChange(
+  modelSlug: string,
+  source: "model-selection" | "conversation" = "model-selection",
+): void {
+  geminiDebug("postMessage MODEL_CHANGED", { modelSlug, source });
   window.postMessage(
-    { type: MODEL_MESSAGE_TYPE, modelSlug },
+    { type: MODEL_MESSAGE_TYPE, modelSlug, source },
+    window.location.origin,
+  );
+}
+
+function notifyLimitsDiscovered(limits: Record<string, number>): void {
+  geminiDebug("postMessage LIMITS_DISCOVERED", limits);
+  window.postMessage(
+    { type: LIMITS_MESSAGE_TYPE, liveLimits: limits },
     window.location.origin,
   );
 }
@@ -253,19 +268,26 @@ function processBatchExecuteResponse(
     const logContext = rpcId ?? "unknown-rpc";
     const modelSlug = extractModelSlug(innerJson, { logContext });
     const hasConversation = isGeminiConversationPayload(innerJson);
+    const liveLimits = extractGeminiModelLimits(innerJson);
 
     console.log("[ACM GEMINI PAYLOAD TYPE]", { rpcId, hasConversation, modelSlug });
+
+    if (Object.keys(liveLimits).length > 0) {
+      notifyLimitsDiscovered(liveLimits);
+    }
 
     if (hasConversation) {
       const parsed = parseGeminiConversationPayload(innerJson);
       console.log("[ACM GEMINI CONVERSATION SIZE]", {
         rpcId,
         messageCount: parsed?.messages.length ?? 0,
+        imageCount: parsed?.images.length ?? 0,
+        fileCount: parsed?.files.length ?? 0,
       });
     }
 
-    if (modelSlug) {
-      notifyModelChange(modelSlug);
+    if (rpcId !== AUTHORITATIVE_CONVERSATION_RPC && modelSlug) {
+      notifyModelChange(modelSlug, "model-selection");
     }
 
     if (rpcId !== AUTHORITATIVE_CONVERSATION_RPC) {
@@ -298,7 +320,16 @@ function processBatchExecuteResponse(
   // Only update from real browser requests, not from replayed requests (which pass no requestInfo).
   if (foundHnvQhb && requestInfo) {
     lastHnvQhbRequest = requestInfo;
-    console.log("[ACM GEMINI STORED REQUEST]", { url: requestInfo.url.slice(0, 80), bodyLength: requestInfo.body.length });
+    const captured = payloads.find((entry) => entry.rpcId === AUTHORITATIVE_CONVERSATION_RPC);
+    const capturedParsed = captured
+      ? parseGeminiConversationPayload(captured.innerJson)
+      : null;
+    lastCapturedConversationId = capturedParsed?.conversationId ?? null;
+    console.log("[ACM GEMINI STORED REQUEST]", {
+      url: requestInfo.url.slice(0, 80),
+      bodyLength: requestInfo.body.length,
+      conversationId: lastCapturedConversationId,
+    });
   }
 }
 
@@ -429,6 +460,20 @@ if (!window[PATCH_FLAG]) {
 
   window.addEventListener("message", (event) => {
     if (event.source !== window) return;
+    if (event.data?.type === CHAT_CHANGED_MESSAGE_TYPE) {
+      const nextConversationId =
+        typeof event.data.conversationId === "string"
+          ? event.data.conversationId
+          : null;
+      if (lastCapturedConversationId !== nextConversationId) {
+        lastHnvQhbRequest = null;
+      }
+      geminiDebug("chat changed — reconciled hNvQHb capture", {
+        conversationId: nextConversationId,
+        keptCapture: lastCapturedConversationId === nextConversationId,
+      });
+      return;
+    }
     if (event.data?.type === FORCE_REFRESH_MESSAGE_TYPE) {
       geminiDebug("FORCE_REFRESH received — replaying hNvQHb");
       void refreshLastHnvQhbSnapshot();
